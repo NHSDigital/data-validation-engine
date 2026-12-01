@@ -424,6 +424,18 @@
             "additionalProperties": false
         },
         {
+            "properties":{
+            "name": {"type": "string"},
+            "operation": {"const": "cache_entity"},
+            "entity": {"type": "string"}
+            },
+            "required": [
+                "operation",
+                "entity"
+            ],
+            "additionalProperties": false
+        },
+        {
             "properties": {
                 "name": {
                     "type": "string"
