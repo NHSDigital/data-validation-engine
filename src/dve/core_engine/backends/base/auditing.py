@@ -270,9 +270,6 @@ class BaseAuditingManager(
 
     def _process_queue(self):
         while True:
-            if self.queue.empty():
-                time.sleep(2)
-                continue
             item = self.queue.get()
             if item is None:
                 break
@@ -281,6 +278,8 @@ class BaseAuditingManager(
                     item.get("audit_object").add_records(item.get("records"))
             except Exception as exc:  # pylint: disable=broad-except
                 print(exc)  # TODO - log this - rather than print
+            finally:
+                self.queue.task_done()
 
     def is_writing(self) -> bool:
         """Check if the audit manager is currently writing data to auditors"""
@@ -546,8 +545,7 @@ class BaseAuditingManager(
         if self.pool:
             self.queue.put(None)
             print(self.pool_result.result())
-            while not self.queue.empty():
-                time.sleep(1)
+            self.pool.shutdown(wait=True)
 
     def _get_status(
         self,

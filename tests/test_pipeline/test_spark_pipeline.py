@@ -38,7 +38,10 @@ from .pipeline_helpers import (  # pylint: disable=unused-import
     planets_data_after_business_rules,
     planets_data_after_data_contract,
     planets_data_after_data_contract_that_break_business_rules,
+    various_flights_test_files
 )
+
+FLIGHTS_RULES_PATH = get_test_file_path("flights/flights_spark.dischema.json")
 
 
 def test_audit_received_step(planet_test_files, spark, spark_test_database):
@@ -619,3 +622,18 @@ def test_get_submission_status(spark, spark_test_database):
         "Unable to determine status of submission_id: 3 in service test - assuming no issues."
             )
     assert sub_stats_3
+
+def test_multithreaded_full_run(spark, spark_test_database,various_flights_test_files):
+    with SparkAuditingManager(spark_test_database, ThreadPoolExecutor(1), spark=spark) as audit_manager:
+        dve_pipeline=SparkDVEPipeline(
+            processed_files_path=various_flights_test_files,
+            audit_tables=audit_manager,
+            job_run_id=1,
+            spark=spark,
+            rules_path=FLIGHTS_RULES_PATH.as_posix(),
+            submitted_files_path=various_flights_test_files,
+        )
+        results = []
+        for res in dve_pipeline.cluster_pipeline_run():
+            results.append(res)
+        assert len(results) == 8
