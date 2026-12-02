@@ -58,6 +58,21 @@ LARGEST_SATELLITES_SCHEMA = {
 }
 PLANETS_RULES_PATH = str(get_test_file_path("planets/planets.dischema.json"))
 
+@pytest.fixture(scope="function")
+def various_flights_test_files() -> Iterator[str]:
+    clear_config_cache()
+    with tempfile.TemporaryDirectory() as tdir:
+        target_dir =  Path(tdir, "flights")
+        target_dir.mkdir(exist_ok=True)
+        for fle in get_test_file_path("flights/").glob("*.xml"):
+            shutil.copy(fle.as_posix(), target_dir.as_posix())
+            with open(target_dir.as_posix() + "/" + fle.stem + ".metadata.json", mode="w") as mta:
+                json.dump({
+                    "dataset_id": "flights",
+                    "file_name": fle.stem,
+                    "file_extension": fle.suffix.lstrip(".")},
+                          mta)
+        yield tdir + "/flights"
 
 @pytest.fixture(scope="function")
 def planet_test_files() -> Iterator[str]:
