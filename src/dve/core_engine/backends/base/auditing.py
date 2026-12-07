@@ -4,6 +4,7 @@
 import multiprocessing
 import operator
 import threading
+import time
 from abc import abstractmethod
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
@@ -269,6 +270,9 @@ class BaseAuditingManager(
 
     def _process_queue(self):
         while True:
+            if self.queue.empty():
+                time.sleep(2)
+                continue
             item = self.queue.get()
             if item is None:
                 break
