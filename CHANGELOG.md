@@ -1,3 +1,27 @@
+## v0.10.3 (2026-12-07)
+
+### Fix
+
+- values starting with expression triggers not rendering correctly (ndsp-807) (#215)
+- amend audit manager context manager exit and process queue management (#220)
+- added new rule to allow users to specify caching of entities during business rules (ndsp-810) (#218)
+- ensure that error raised where filter produces null rather than boolean (ndsp-787) #213
+
+### Build
+
+- upgrade zensical to v0.1.3
+- add skip ci option to cz c (#217)
+- move conda recipe creation to using jinja template (ndsp-771) (#212)
+- fix conda recipe and modification script
+
+### Docs
+
+- remove $id from the json schema docs as it's not resolving correctly (ndsp-780) (#216)
+
+### Tests
+
+- re-introduce sleep into audit manager due to tests hanging (#222)
+
 ## v0.10.2 (2026-11-13)
 
 ### Fix
