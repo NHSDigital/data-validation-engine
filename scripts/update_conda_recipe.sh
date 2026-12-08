@@ -1,6 +1,6 @@
 #!/bin/bash
 
-RECIPE_PATH=$(dirname $0)/../conda_recipe/meta.yaml
+RECIPE_PATH=$(dirname $0)/../conda_recipe/recipe.yaml
 
 #old values
 if [[ -n "${CZ_PRE_CURRENT_VERSION}" ]]
