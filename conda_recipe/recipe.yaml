@@ -1,7 +1,7 @@
 schema_version: 1
 
 context:
-  version: 0.10.2
+  version: 0.10.3
 
 package:
   name: data-validation-engine
@@ -9,12 +9,12 @@ package:
 
 source:
   url: https://files.pythonhosted.org/packages/source/d/data-validation-engine/data_validation_engine-${{version}}.tar.gz
-  sha256: 569b9c77584c529f4442d0bcf6d14acc78eef5acbb2599213b1d45bbc8434d89
+  sha256: 2a831ac7cee5edd02a672cc7dc92bc252cdbfa5eb68eb6f55ecba1b4b060843b
 
 build:
   number: 0
   noarch: python
-  script: $ -m pip install . -vv
+  script: ${{ PYTHON }} -m pip install . -vv
 
 requirements:
   host:

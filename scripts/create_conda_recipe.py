@@ -70,7 +70,7 @@ source:
 build:
   number: 0
   noarch: python
-  script: ${{ PYTHON }} -m pip install . -vv
+  script: ${{'{{'}} PYTHON {{'}}'}} -m pip install . -vv
 
 requirements:
   host:
@@ -120,9 +120,9 @@ if __name__ == "__main__":
     logger.info("Aquiring mapping of pypi packages to conda packages")
     PYPI_TO_CONDA_MAPPING: dict[str, str] = get_pypi_conda_mapping()
     env = jinja2.Environment(trim_blocks=True, autoescape=True)
-    logger.info("Creating meta.yaml file")
+    logger.info("Creating recipe.yaml file")
     with open(
-        Path(__file__).parent.joinpath("../conda_recipe/meta.yaml"), mode="w", encoding="utf-8"
+        Path(__file__).parent.joinpath("../conda_recipe/recipe.yaml"), mode="w", encoding="utf-8"
     ) as recipe:
         recipe.write(
             env.from_string(TEMPLATE).render(
