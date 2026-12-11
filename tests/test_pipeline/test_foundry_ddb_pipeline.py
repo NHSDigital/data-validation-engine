@@ -28,30 +28,30 @@ from .pipeline_helpers import (  # pylint: disable=unused-import
     movies_test_files
 )
 
-@pytest.fixture(scope="function")
-def prep_multithreading_test():
-    sub_details: dict[str, tuple[DuckDBPyConnection, str, DDBAuditingManager]] = {}
-    for idx in range(1, 10):
-        db = f"dve_{uuid4().hex}"
-        tmp_dir = tempfile.mkdtemp(prefix="ddb_foundry_testing")
-        db_file = Path(tmp_dir, db + ".duckdb")
-        conn = connect(database=db_file, read_only=False)
-        ref_db_file = Path(tmp_dir, "movies_refdata.duckdb").as_posix()
-        conn.sql(f"ATTACH '{ref_db_file}' AS movies_refdata")
-        conn.read_parquet(
-            get_test_file_path("movies/refdata/movies_sequels.parquet").as_posix()
-        ).to_table("movies_refdata.sequels")
-        sub_details[f"submission_{idx}"] = (conn, tmp_dir, DDBAuditingManager(None, None, conn))
+# @pytest.fixture(scope="function")
+# def prep_multithreading_test():
+#     sub_details: dict[str, tuple[DuckDBPyConnection, str, DDBAuditingManager]] = {}
+#     for idx in range(1, 10):
+#         db = f"dve_{uuid4().hex}"
+#         tmp_dir = tempfile.mkdtemp(prefix="ddb_foundry_testing")
+#         db_file = Path(tmp_dir, db + ".duckdb")
+#         conn = connect(database=db_file, read_only=False)
+#         ref_db_file = Path(tmp_dir, "movies_refdata.duckdb").as_posix()
+#         conn.sql(f"ATTACH '{ref_db_file}' AS movies_refdata")
+#         conn.read_parquet(
+#             get_test_file_path("movies/refdata/movies_sequels.parquet").as_posix()
+#         ).to_table("movies_refdata.sequels")
+#         sub_details[f"submission_{idx}"] = (conn, tmp_dir, DDBAuditingManager(None, None, conn))
     
-    yield sub_details
-    for con, db_dir, aud in sub_details.values():
-       con.close()
-       shutil.rmtree(db_dir)
-       aud.__exit__(None, None, None)       
+#     yield sub_details
+#     for con, db_dir, aud in sub_details.values():
+#        con.close()
+#        shutil.rmtree(db_dir)
+#        aud.__exit__(None, None, None)       
 
 
 def test_foundry_runner_validation_fail(planet_test_files, temp_ddb_conn):
-    db_file, conn = temp_ddb_conn
+    db_file, _ = temp_ddb_conn
     processing_folder = planet_test_files
     sub_id = uuid4().hex
     sub_info = SubmissionInfo.from_metadata_file(submission_id=sub_id,
@@ -60,26 +60,21 @@ def test_foundry_runner_validation_fail(planet_test_files, temp_ddb_conn):
     
     shutil.copytree(planet_test_files, sub_folder)
 
-    with DDBAuditingManager(db_file.as_uri(), None, conn) as audit_manager:
-        dve_pipeline = FoundryDDBPipeline(
-            processed_files_path=processing_folder,
-            audit_tables=audit_manager,
-            connection=conn,
-            rules_path=get_test_file_path("planets/planets_ddb.dischema.json").as_posix(),
-            submitted_files_path=None,
-        )
-        output_loc, report_uri, audit_files = dve_pipeline.run_pipeline(sub_info)
-        assert fh.get_resource_exists(report_uri)
-        assert not output_loc
-        assert len(list(fh.iter_prefix(audit_files))) == 3
+
+    dve_pipeline = FoundryDDBPipeline(
+        processed_files_path=processing_folder,
+        database_uri=db_file.as_uri(),
+        rules_path=get_test_file_path("planets/planets_ddb.dischema.json").as_posix(),
+        submitted_files_path=None,
+    )
+    output_loc, report_uri, audit_files = dve_pipeline.run_pipeline(sub_info)
+    assert fh.get_resource_exists(report_uri)
+    assert not output_loc
+    assert len(list(fh.iter_prefix(audit_files))) == 3
         
 
 def test_foundry_runner_validation_success(movies_test_files, temp_ddb_conn):
-    db_file, conn = temp_ddb_conn
-    # add movies refdata to conn
-    ref_db_file = Path(db_file.parent, f"movies_refdata.duckdb").as_posix()
-    conn.sql(f"ATTACH '{ref_db_file}' AS movies_refdata")
-    conn.read_parquet(get_test_file_path("movies/refdata/movies_sequels.parquet").as_posix()).to_table(f"movies_refdata.sequels")
+    db_file, _ = temp_ddb_conn
     processing_folder = movies_test_files
     sub_id = uuid4().hex
     sub_info = SubmissionInfo(submission_id=sub_id,
@@ -92,18 +87,22 @@ def test_foundry_runner_validation_success(movies_test_files, temp_ddb_conn):
     
     shutil.copytree(movies_test_files, sub_folder)  
 
-    with DDBAuditingManager(db_file.as_uri(), None, conn) as audit_manager:
-        dve_pipeline = FoundryDDBPipeline(
-            processed_files_path=processing_folder,
-            audit_tables=audit_manager,
-            connection=conn,
-            rules_path=get_test_file_path("movies/movies_ddb.dischema.json").as_posix(),
-            submitted_files_path=None,
-        )
-        output_loc, report_uri, audit_files = dve_pipeline.run_pipeline(sub_info)
-        assert fh.get_resource_exists(report_uri)
-        assert len(list(fh.iter_prefix(output_loc))) == 1
-        assert len(list(fh.iter_prefix(audit_files))) == 3
+    dve_pipeline = FoundryDDBPipeline(
+        processed_files_path=processing_folder,
+        database_uri=db_file.as_uri(),
+        rules_path=get_test_file_path("movies/movies_ddb.dischema.json").as_posix(),
+        submitted_files_path=None,
+    )
+    
+    # add movies refdata to conn
+    ref_db_file = Path(db_file.parent, f"movies_refdata.duckdb").as_posix()
+    dve_pipeline._connection.sql(f"ATTACH '{ref_db_file}' AS movies_refdata")
+    dve_pipeline._connection.read_parquet(get_test_file_path("movies/refdata/movies_sequels.parquet").as_posix()).to_table(f"movies_refdata.sequels")
+    
+    output_loc, report_uri, audit_files = dve_pipeline.run_pipeline(sub_info)
+    assert fh.get_resource_exists(report_uri)
+    assert len(list(fh.iter_prefix(output_loc))) == 1
+    assert len(list(fh.iter_prefix(audit_files))) == 3
 
 def test_foundry_runner_error(planet_test_files, temp_ddb_conn):
     # using spark reader config - should error in file transformation - check gracefully handled
@@ -119,8 +118,7 @@ def test_foundry_runner_error(planet_test_files, temp_ddb_conn):
     with DDBAuditingManager(db_file.as_uri(), None, conn) as audit_manager:
         dve_pipeline = FoundryDDBPipeline(
             processed_files_path=processing_folder,
-            audit_tables=audit_manager,
-            connection=conn,
+            database_uri=db_file.as_uri(),
             rules_path=get_test_file_path("planets/planets.dischema.json").as_posix(),
             submitted_files_path=None,
         )
@@ -167,12 +165,7 @@ def test_foundry_runner_error(planet_test_files, temp_ddb_conn):
 
 
 def test_foundry_runner_with_submitted_files_path(movies_test_files, temp_ddb_conn):
-    db_file, conn = temp_ddb_conn
-    ref_db_file = Path(db_file.parent, "movies_refdata.duckdb").as_posix()
-    conn.sql(f"ATTACH '{ref_db_file}' AS movies_refdata")
-    conn.read_parquet(
-        get_test_file_path("movies/refdata/movies_sequels.parquet").as_posix()
-    ).to_table("movies_refdata.sequels")
+    db_file, _ = temp_ddb_conn
     processing_folder = Path(tempfile.mkdtemp()).as_posix()
     submitted_files_path = Path(movies_test_files).as_posix()
     sub_id = uuid4().hex
@@ -185,20 +178,22 @@ def test_foundry_runner_with_submitted_files_path(movies_test_files, temp_ddb_co
         datetime_received=datetime(2025,11,5)
     )
 
-    with DDBAuditingManager(db_file.as_uri(), None, conn) as audit_manager:
-        dve_pipeline = FoundryDDBPipeline(
-            processed_files_path=processing_folder,
-            audit_tables=audit_manager,
-            connection=conn,
-            rules_path=get_test_file_path("movies/movies_ddb.dischema.json").as_posix(),
-            submitted_files_path=submitted_files_path,
-        )
-        output_loc, report_uri, audit_files = dve_pipeline.run_pipeline(sub_info)
-
-        assert Path(processing_folder, sub_id, sub_info.file_name_with_ext).exists()
-        assert fh.get_resource_exists(report_uri)
-        assert len(list(fh.iter_prefix(output_loc))) == 1
-        assert len(list(fh.iter_prefix(audit_files))) == 3
+    dve_pipeline = FoundryDDBPipeline(
+        processed_files_path=processing_folder,
+        database_uri=db_file.as_uri(),
+        rules_path=get_test_file_path("movies/movies_ddb.dischema.json").as_posix(),
+        submitted_files_path=submitted_files_path,
+    )
+    ref_db_file = Path(db_file.parent, "movies_refdata.duckdb").as_posix()
+    dve_pipeline._connection.sql(f"ATTACH '{ref_db_file}' AS movies_refdata")
+    dve_pipeline._connection.read_parquet(
+        get_test_file_path("movies/refdata/movies_sequels.parquet").as_posix()
+    ).to_table("movies_refdata.sequels")
+    output_loc, report_uri, audit_files = dve_pipeline.run_pipeline(sub_info)
+    assert Path(processing_folder, sub_id, sub_info.file_name_with_ext).exists()
+    assert fh.get_resource_exists(report_uri)
+    assert len(list(fh.iter_prefix(output_loc))) == 1
+    assert len(list(fh.iter_prefix(audit_files))) == 3
 
 
 def test_foundry_runner_error_at_bi_rules(movies_test_files, temp_ddb_conn):
@@ -216,21 +211,19 @@ def test_foundry_runner_error_at_bi_rules(movies_test_files, temp_ddb_conn):
         datetime_received=datetime(2025,11,5)
     )
 
-    with DDBAuditingManager(db_file.as_uri(), None, conn) as audit_manager:
-        dve_pipeline = FoundryDDBPipeline(
-            processed_files_path=processing_folder,
-            audit_tables=audit_manager,
-            connection=conn,
-            rules_path=get_test_file_path("movies/movies_ddb.dischema.json").as_posix(),
-            submitted_files_path=submitted_files_path,
-        )
-        output_loc, report_uri, audit_files = dve_pipeline.run_pipeline(sub_info)
+    dve_pipeline = FoundryDDBPipeline(
+        processed_files_path=processing_folder,
+        database_uri=db_file.as_uri(),
+        rules_path=get_test_file_path("movies/movies_ddb.dischema.json").as_posix(),
+        submitted_files_path=submitted_files_path,
+    )
+    output_loc, report_uri, audit_files = dve_pipeline.run_pipeline(sub_info)
 
-        assert Path(processing_folder, sub_id, sub_info.file_name_with_ext).exists()
-        assert output_loc is None
-        assert len(list(fh.iter_prefix(audit_files))) == 2
-        assert audit_manager.get_submission_status(sub_id).processing_failed
-        assert audit_manager.get_latest_processing_records().select("submission_result").pl().to_dicts()[0]["submission_result"] == "processing_failed"
+    assert Path(processing_folder, sub_id, sub_info.file_name_with_ext).exists()
+    assert output_loc is None
+    assert len(list(fh.iter_prefix(audit_files))) == 2
+    assert dve_pipeline._audit_tables.get_submission_status(sub_id).processing_failed
+    assert dve_pipeline._audit_tables.get_latest_processing_records().select("submission_result").pl().to_dicts()[0]["submission_result"] == "processing_failed"
 
 
 def test_foundry_runner_multithreaded(prep_multithreading_test):
@@ -252,10 +245,9 @@ def test_foundry_runner_multithreaded(prep_multithreading_test):
         with ThreadPoolExecutor() as pool:
             futures: dict[Future, str] = {}
             for sub in sub_infos:
-                conn, _, aud = sub_utils.get(sub)
+                _, db_file, _ = sub_utils.get(sub)
                 target = FoundryDDBPipeline(processed_files_path=proc_dir,
-                                            audit_tables=aud,
-                                            connection=conn,
+                                            database_uri=db_file.as_uri(),
                                             rules_path=get_test_file_path("movies/movies_ddb.dischema.json").as_posix(),
                                             submitted_files_path=sub_dir,).run_pipeline
                 futures[pool.submit(target, (sub_infos.get(sub)))] = sub

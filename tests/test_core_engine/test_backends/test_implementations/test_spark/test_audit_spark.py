@@ -22,18 +22,18 @@ from .....fixtures import spark, spark_test_database
 def spark_audit_manager(spark, spark_test_database) -> Iterator[SparkAuditingManager]:
     yield SparkAuditingManager(database=spark_test_database,
                                table_format="delta",
-                               spark=spark
+                               spark=spark,
+                               run_in_background=False
                                )
 
 
 @pytest.fixture(scope="function")
 def spark_audit_manager_threaded(spark, spark_test_database) -> Iterator[SparkAuditingManager]:
-    with ThreadPoolExecutor(1) as pool:
-        yield SparkAuditingManager(database=spark_test_database,
-                               table_format="delta",
-                               spark = spark,
-                               pool=pool
-                               )
+    yield SparkAuditingManager(database=spark_test_database,
+                            table_format="delta",
+                            spark = spark,
+                            run_in_background=True
+                            )
 
 
 @pytest.fixture
@@ -195,7 +195,7 @@ def test_dve_audit_using_thread_pool(spark_audit_manager_threaded: SparkAuditing
         )
         _sub_info.submission_id = uuid4().hex
         aud.add_new_submissions([_sub_info])
-        while not aud.queue.empty():
+        while not aud._queue.empty():
             time.sleep(0.5)
         assert _sub_info.submission_id
 
@@ -207,7 +207,7 @@ def test_dve_audit_using_thread_pool(spark_audit_manager_threaded: SparkAuditing
 
         assert len(at_entry) == 1
         aud.mark_transform([_sub_info.submission_id])
-        while not aud.queue.empty():
+        while not aud._queue.empty():
             time.sleep(0.5)
 
     file_trans = aud.get_all_file_transformation_submissions()
