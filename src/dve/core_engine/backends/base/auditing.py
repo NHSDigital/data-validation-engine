@@ -1,13 +1,14 @@
 # pylint: disable=C0209
 """Base auditing objects and managers for use of DVE services"""
 
+import logging
 import multiprocessing
 import operator
 import threading
 import time
 from abc import abstractmethod
 from collections.abc import Callable, Iterable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from multiprocessing import Queue as ProcessQueue
@@ -18,6 +19,7 @@ from typing import Any, ClassVar, Generic, Optional, TypeVar, Union
 from pydantic import ValidationError, validate_call
 from typing_extensions import Literal, get_origin
 
+from dve.core_engine.loggers import get_logger
 from dve.core_engine.models import (
     AuditRecord,
     ProcessingStatusRecord,
@@ -167,20 +169,20 @@ class BaseAuditingManager(
         submission_info: AuditorType,
         submission_statistics: AuditorType,
         transfers: AuditorType,
-        pool: Optional[ExecutorType] = None,
+        run_in_background: bool = True,
+        logger: Optional[logging.Logger] = None,
     ):
         """Audit manager to handle writing of audit information to auditors."""
         self._processing_status = processing_status
         self._submission_info = submission_info
         self._submission_statistics = submission_statistics
         self._transfers = transfers
-        self.pool = pool
-        if self.pool is not None:
-            thread = isinstance(self.pool, ThreadPoolExecutor)
-            self.queue: QueueType = ThreadQueue() if thread else ProcessQueue()
-            self.pool_result = self.pool.submit(self._process_queue)
-            self.clear_down = False
-            self.processing_lock = threading.Lock() if thread else multiprocessing.Lock()
+        self._logger = logger or get_logger(__name__)
+        self._run_in_background = run_in_background
+        self.pool: Optional[ThreadPoolExecutor] = None
+        self.pool_result: Optional[Future] = None
+        self.queue: Optional[ThreadQueue] = None
+        self.processing_lock: Optional[threading.Lock] = None
 
     @abstractmethod
     def combine_auditor_information(
@@ -270,17 +272,14 @@ class BaseAuditingManager(
 
     def _process_queue(self):
         while True:
-            if self.queue.empty():
-                time.sleep(2)
-                continue
             item = self.queue.get()
             if item is None:
                 break
             try:
                 with self.processing_lock:
                     item.get("audit_object").add_records(item.get("records"))
-            except Exception as exc:  # pylint: disable=broad-except
-                print(exc)  # TODO - log this - rather than print
+            except Exception:  # pylint: disable=broad-except
+                self._logger.exception("Auditing raised exception")
             finally:
                 self.queue.task_done()
 
@@ -288,17 +287,8 @@ class BaseAuditingManager(
         """Check if the audit manager is currently writing data to auditors"""
         if self.pool is None:
             return False
-        if isinstance(self.processing_lock, type(threading.Lock())):
-            locked = self.processing_lock.locked()
-        else:
-            # process locks don't have a locked method, if we try to aquire with a low timeout
-            # if it succeeds then the lock is free. if it fails then it's not
-            try:
-                self.processing_lock.acquire(timeout=0.001)  # type: ignore
-                locked = False
-                self.processing_lock.release()  # type: ignore
-            except TimeoutError:
-                locked = True
+        
+        locked = self.processing_lock.locked()
 
         return not self.queue.empty() or locked
 
@@ -530,12 +520,11 @@ class BaseAuditingManager(
 
     def __enter__(self):
         """Use audit table as context manager"""
-        if self.pool and self.pool_result.done():
-            thread = isinstance(self.pool, ThreadPoolExecutor)
-            self.queue: QueueType = ThreadQueue() if thread else ProcessQueue()
+        if self._run_in_background:
+            self.pool = ThreadPoolExecutor()
+            self.queue = ThreadQueue()
+            self.processing_lock = threading.Lock()
             self.pool_result = self.pool.submit(self._process_queue)
-            self.clear_down = False
-            self.processing_lock = threading.Lock() if thread else multiprocessing.Lock()
         return self
 
     def __exit__(
@@ -546,9 +535,15 @@ class BaseAuditingManager(
     ) -> None:
         """Use audit table as context manager"""
         if self.pool:
+            self.queue.join()
             self.queue.put(None)
-            print(self.pool_result.result())
-            self.pool.shutdown(wait=True)
+            self.pool_result.result()
+            self.pool.shutdown()
+        
+        self.pool = None
+        self.queue = None
+        self.processing_lock = None
+        self.pool_result = None
 
     def _get_status(
         self,

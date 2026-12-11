@@ -927,3 +927,19 @@ class BaseStepImplementations(Generic[EntityType], ABC):  # pylint: disable=too-
         )
         for entity_name in entities_to_remove:
             self._remove_cached_artifact(entities, entity_name)
+    
+    @abstractmethod
+    def cleanup(self):
+        pass
+    
+    def __enter__(self):
+        return self
+    
+    def __exit__(self, exc_type, exc_value, traceback):
+        try:
+            if exc_type is not None:
+                self.logger.exception(
+                    "Exception occurred during business rules run"
+                )
+        finally:
+            self.cleanup()

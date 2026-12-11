@@ -45,22 +45,26 @@ FLIGHTS_RULES_PATH = get_test_file_path("flights/flights_spark.dischema.json")
 
 
 def test_audit_received_step(planet_test_files, spark, spark_test_database):
-    with SparkAuditingManager(spark_test_database, ThreadPoolExecutor(1), spark) as audit_tables:
-        dve_pipeline = SparkDVEPipeline(
-            processed_files_path=planet_test_files,
-            audit_tables=audit_tables,
-            job_run_id=1,
-            rules_path=None,
-            submitted_files_path=planet_test_files,
-        )
+    
+    dve_pipeline = SparkDVEPipeline(
+        processed_files_path=planet_test_files,
+        database=spark_test_database,
+        job_run_id=1,
+        rules_path=None,
+        spark=spark,
+        submitted_files_path=planet_test_files,
+    )
+    
+    audit_manager = dve_pipeline._audit_tables
 
+    with audit_manager:
         sub_ids: Dict[str, SubmissionInfo] = {}
         sub_files = dve_pipeline._get_submission_files_for_run()
         for subs in sub_files:
             sub_id = uuid4().hex
             sub_info = dve_pipeline.audit_received_file(sub_id, *subs)
-            audit_tables.add_new_submissions([sub_info], 1)
-            audit_tables.mark_transform([sub_id])
+            audit_manager.add_new_submissions([sub_info], 1)
+            audit_manager.mark_transform([sub_id])
             sub_ids[sub_id] = sub_info
 
     for sub in sub_ids:
@@ -68,15 +72,15 @@ def test_audit_received_step(planet_test_files, spark, spark_test_database):
         assert isinstance(sub_info, SubmissionInfo)
         assert (
             next(
-                audit_tables._processing_status.conv_to_records(
-                    audit_tables.get_latest_processing_records(
+                audit_manager._processing_status.conv_to_records(
+                    audit_manager.get_latest_processing_records(
                         filter_criteria=[FilterCriteria("submission_id", sub_info.submission_id)]
                     )
                 )
             ).processing_status
             == "file_transformation"
         )
-        audit_tbl_sub_info = audit_tables.get_submission_info(sub_info.submission_id)
+        audit_tbl_sub_info = audit_manager.get_submission_info(sub_info.submission_id)
         assert audit_tbl_sub_info
         assert audit_tbl_sub_info.file_name_with_ext == sub_info.file_name_with_ext
 
@@ -86,31 +90,34 @@ def test_file_transformation_step(
     spark_test_database: str,
     planet_test_files: str,
 ):  # pylint: disable=redefined-outer-name
-    with SparkAuditingManager(spark_test_database, ThreadPoolExecutor(1), spark) as audit_manager:
-        dve_pipeline = SparkDVEPipeline(
-            processed_files_path=planet_test_files,
-            audit_tables=audit_manager,
-            job_run_id=1,
-            rules_path=PLANETS_RULES_PATH,
-            submitted_files_path=planet_test_files,
-            spark=spark,
-        )
-        sub_id = uuid4().hex
+    
+    dve_pipeline = SparkDVEPipeline(
+        processed_files_path=planet_test_files,
+        database=spark_test_database,
+        job_run_id=1,
+        rules_path=PLANETS_RULES_PATH,
+        submitted_files_path=planet_test_files,
+        spark=spark,
+    )
+    
+    audit_manager = dve_pipeline._audit_tables
+    
+    sub_id = uuid4().hex
 
-        submitted_files = list(dve_pipeline._get_submission_files_for_run())[0]
+    submitted_files = list(dve_pipeline._get_submission_files_for_run())[0]
 
-        submitted_file_info = dve_pipeline.audit_received_file(sub_id, *submitted_files)
+    submitted_file_info = dve_pipeline.audit_received_file(sub_id, *submitted_files)
 
-        # todo - probably worth doing more than one submission here
+    # todo - probably worth doing more than one submission here
 
-        output_path = Path(planet_test_files, submitted_file_info.submission_id, "transform")
+    output_path = Path(planet_test_files, submitted_file_info.submission_id, "transform")
+    
+    success, failed = dve_pipeline.file_transformation_step(
+        pool=ThreadPoolExecutor(2), submissions_to_process=[submitted_file_info]
+    )
 
-        success, failed = dve_pipeline.file_transformation_step(
-            pool=ThreadPoolExecutor(2), submissions_to_process=[submitted_file_info]
-        )
-
-        assert len(success) == 1
-        assert len(failed) == 0
+    assert len(success) == 1
+    assert len(failed) == 0
 
     assert output_path.joinpath("planets").exists()
 
@@ -121,18 +128,20 @@ def test_file_transformation_step(
 
 
 def test_apply_data_contract_success(
-    spark: SparkSession, planet_data_after_file_transformation
+    spark: SparkSession, spark_test_database, planet_data_after_file_transformation
 ):  # pylint: disable=redefined-outer-name
     sub_info, processed_file_path = planet_data_after_file_transformation
     dve_pipeline = SparkDVEPipeline(
         processed_files_path=processed_file_path,
-        audit_tables=None,
+        database=spark_test_database,
         job_run_id=1,
         rules_path=PLANETS_RULES_PATH,
         submitted_files_path=None,
         spark=spark,
     )
+    
     sub_status = SubmissionStatus()
+
     sub_info, sub_status = dve_pipeline.apply_data_contract(sub_info, sub_status)
 
     assert not sub_status.validation_failed
@@ -141,12 +150,12 @@ def test_apply_data_contract_success(
 
 
 def test_apply_data_contract_failed(  # pylint: disable=redefined-outer-name
-    spark: SparkSession, dodgy_planet_data_after_file_transformation
+    spark: SparkSession, spark_test_database, dodgy_planet_data_after_file_transformation
 ):
     sub_info, processed_file_path = dodgy_planet_data_after_file_transformation
     dve_pipeline = SparkDVEPipeline(
         processed_files_path=processed_file_path,
-        audit_tables=None,
+        database=spark_test_database,
         job_run_id=1,
         rules_path=PLANETS_RULES_PATH,
         submitted_files_path=None,
@@ -220,24 +229,28 @@ def test_data_contract_step(
 ):  # pylint: disable=redefined-outer-name
     sub_info, processed_file_path = planet_data_after_file_transformation
     sub_status = SubmissionStatus()
-    with SparkAuditingManager(spark_test_database, ThreadPoolExecutor(1), spark) as audit_manager:
-        dve_pipeline = SparkDVEPipeline(
-            processed_files_path=processed_file_path,
-            audit_tables=audit_manager,
-            job_run_id=1,
-            rules_path=PLANETS_RULES_PATH,
-            submitted_files_path=None,
-        )
 
-        success, failed = dve_pipeline.data_contract_step(
+    dve_pipeline = SparkDVEPipeline(
+        processed_files_path=processed_file_path,
+        database=spark_test_database,
+        job_run_id=1,
+        rules_path=PLANETS_RULES_PATH,
+        submitted_files_path=None,
+        spark=spark
+    )
+    
+    audit_manager = dve_pipeline._audit_tables
+    
+
+    success, failed = dve_pipeline.data_contract_step(
             pool=ThreadPoolExecutor(2), file_transform_results=[(sub_info, sub_status)]
         )
 
-        assert len(success) == 1
-        assert not success[0][1].validation_failed
-        assert len(failed) == 0
+    assert len(success) == 1
+    assert not success[0][1].validation_failed
+    assert len(failed) == 0
 
-        assert Path(processed_file_path, sub_info.submission_id, "data_contract", "planets").exists()
+    assert Path(processed_file_path, sub_info.submission_id, "data_contract", "planets").exists()
 
     assert audit_manager.get_all_business_rule_submissions().count() == 1
     audit_result = audit_manager.get_all_error_report_submissions()
@@ -250,17 +263,17 @@ def test_apply_business_rules_success(
 ):  # pylint: disable=redefined-outer-name
     sub_info, processed_file_path = planets_data_after_data_contract
 
-    with SparkAuditingManager(spark_test_database, ThreadPoolExecutor(1), spark) as audit_manager:
-        dve_pipeline = SparkDVEPipeline(
+    dve_pipeline = SparkDVEPipeline(
             processed_files_path=processed_file_path,
-            audit_tables=audit_manager,
+            database=spark_test_database,
             job_run_id=1,
             rules_path=PLANETS_RULES_PATH,
             submitted_files_path=None,
             spark=spark,
         )
-
-        _, status = dve_pipeline.apply_business_rules(sub_info, SubmissionStatus())
+    
+    
+    _, status = dve_pipeline.apply_business_rules(sub_info, SubmissionStatus())
 
     assert not status.validation_failed
     assert status.number_of_records == 1
@@ -285,17 +298,16 @@ def test_apply_business_rules_with_data_errors(  # pylint: disable=redefined-out
 ):
     sub_info, processed_file_path = planets_data_after_data_contract_that_break_business_rules
     
-    with SparkAuditingManager(spark_test_database, ThreadPoolExecutor(1), spark) as audit_manager:
-        dve_pipeline = SparkDVEPipeline(
-            processed_files_path=processed_file_path,
-            audit_tables=audit_manager,
-            job_run_id=1,
-            rules_path=PLANETS_RULES_PATH,
-            submitted_files_path=None,
-            spark=spark,
-        )
+    dve_pipeline = SparkDVEPipeline(
+        processed_files_path=processed_file_path,
+        database=spark_test_database,
+        job_run_id=1,
+        rules_path=PLANETS_RULES_PATH,
+        submitted_files_path=None,
+        spark=spark,
+    )
 
-        _, status = dve_pipeline.apply_business_rules(sub_info, SubmissionStatus())
+    _, status = dve_pipeline.apply_business_rules(sub_info, SubmissionStatus())
 
     assert status.validation_failed
     assert status.number_of_records == 1
@@ -360,20 +372,23 @@ def test_business_rule_step(
 ):  # pylint: disable=redefined-outer-name
     sub_info, processed_files_path = planets_data_after_data_contract
 
-    with SparkAuditingManager(spark_test_database, ThreadPoolExecutor(1), spark) as audit_manager:
-        dve_pipeline = SparkDVEPipeline(
-            processed_files_path=processed_files_path,
-            audit_tables=audit_manager,
-            job_run_id=1,
-            rules_path=PLANETS_RULES_PATH,
-            submitted_files_path=None,
-            spark=spark,
-        )
+    dve_pipeline = SparkDVEPipeline(
+        processed_files_path=processed_files_path,
+        database=spark_test_database,
+        job_run_id=1,
+        rules_path=PLANETS_RULES_PATH,
+        submitted_files_path=None,
+        spark=spark,
+    )
+    
+    audit_manager = dve_pipeline._audit_tables
+    
+    with audit_manager:
         audit_manager.add_new_submissions([sub_info], job_run_id=1)
 
-        successful_files, unsuccessful_files, failed_processing = dve_pipeline.business_rule_step(
-            pool=ThreadPoolExecutor(2), files=[(sub_info, SubmissionStatus())]
-        )
+    successful_files, unsuccessful_files, failed_processing = dve_pipeline.business_rule_step(
+        pool=ThreadPoolExecutor(2), files=[(sub_info, SubmissionStatus())]
+    )
 
     assert len(successful_files) == 1
     assert len(unsuccessful_files) == 0
@@ -388,13 +403,13 @@ def test_business_rule_step(
 
 
 def test_error_report_where_report_is_expected(  # pylint: disable=redefined-outer-name
-    spark: SparkSession, error_data_after_business_rules
+    spark: SparkSession, spark_test_database, error_data_after_business_rules
 ):
     sub_info, processed_file_path = error_data_after_business_rules
 
     dve_pipeline = SparkDVEPipeline(
         processed_files_path=processed_file_path,
-        audit_tables=None,
+        database=spark_test_database,
         job_run_id=1,
         rules_path=PLANETS_RULES_PATH,
         submitted_files_path=None,
@@ -514,21 +529,23 @@ def test_error_report_step(
 ):  # pylint: disable=redefined-outer-name
     submitted_file_info, processed_files_path, status = planets_data_after_business_rules
 
-    with SparkAuditingManager(spark_test_database, ThreadPoolExecutor(1), spark) as audit_manager:
-        dve_pipeline = SparkDVEPipeline(
-            processed_files_path=processed_files_path,
-            audit_tables=audit_manager,
-            job_run_id=1,
-            rules_path=PLANETS_RULES_PATH,
-            submitted_files_path=None,
-            spark=spark,
-        )
+    dve_pipeline = SparkDVEPipeline(
+        processed_files_path=processed_files_path,
+        database=spark_test_database,
+        job_run_id=1,
+        rules_path=PLANETS_RULES_PATH,
+        submitted_files_path=None,
+        spark=spark,
+    )
+    
+    audit_manager = dve_pipeline._audit_tables
+    
 
-        reports = dve_pipeline.error_report_step(
-            pool=ThreadPoolExecutor(2),
-            processed=[(submitted_file_info, status)],
-            failed_file_transformation=[],
-        )
+    reports = dve_pipeline.error_report_step(
+        pool=ThreadPoolExecutor(2),
+        processed=[(submitted_file_info, status)],
+        failed_file_transformation=[],
+    )
 
     assert len(reports) == 1
 
@@ -540,18 +557,19 @@ def test_cluster_pipeline_run(
     spark: SparkSession, planet_test_files: str, spark_test_database
 ):  # pylint: disable=redefined-outer-name
 
-    audit_manager = SparkAuditingManager(spark_test_database, ThreadPoolExecutor(1), spark)
 
     dve_pipeline = SparkDVEPipeline(
         processed_files_path=planet_test_files,
-        audit_tables=audit_manager,
+        database=spark_test_database,
         job_run_id=1,
         rules_path=PLANETS_RULES_PATH,
         submitted_files_path=planet_test_files,
         spark=spark,
     )
+    
+    audit_manager = dve_pipeline._audit_tables
 
-    error_reports = dve_pipeline.cluster_pipeline_run(2)
+    error_reports = list(dve_pipeline.cluster_pipeline_run(2))
 
     # todo - probably need some more assertions/checks here - but for now, it's ok.
     for subinfo, _status, stats, report_uri in error_reports:
@@ -559,18 +577,22 @@ def test_cluster_pipeline_run(
 
         assert report_processing_result.processing_status == "success"
         assert Path(report_uri).exists()
+    
 
 def test_get_submission_status(spark, spark_test_database):
-    with SparkAuditingManager(spark_test_database, ThreadPoolExecutor(1), spark=spark) as audit_manager:
-        dve_pipeline = SparkDVEPipeline(
-            processed_files_path="a_path",
-            audit_tables=audit_manager,
-            job_run_id=1,
-            rules_path=None,
-            submitted_files_path=None,
-            spark=spark,
-        )
-        dve_pipeline._logger = Mock(spec=logging.Logger)
+
+    dve_pipeline = SparkDVEPipeline(
+        processed_files_path="a_path",
+        database=spark_test_database,
+        job_run_id=1,
+        rules_path=None,
+        submitted_files_path=None,
+        spark=spark,
+    )
+    dve_pipeline._logger = Mock(spec=logging.Logger)
+    audit_manager = dve_pipeline._audit_tables
+    
+    with audit_manager:
          # add four submissions
         sub_one = SubmissionInfo(
             submission_id="1",
@@ -624,16 +646,16 @@ def test_get_submission_status(spark, spark_test_database):
     assert sub_stats_3
 
 def test_multithreaded_full_run(spark, spark_test_database,various_flights_test_files):
-    with SparkAuditingManager(spark_test_database, ThreadPoolExecutor(1), spark=spark) as audit_manager:
-        dve_pipeline=SparkDVEPipeline(
-            processed_files_path=various_flights_test_files,
-            audit_tables=audit_manager,
-            job_run_id=1,
-            spark=spark,
-            rules_path=FLIGHTS_RULES_PATH.as_posix(),
-            submitted_files_path=various_flights_test_files,
-        )
-        results = []
-        for res in dve_pipeline.cluster_pipeline_run():
-            results.append(res)
-        assert len(results) == 8
+    dve_pipeline=SparkDVEPipeline(
+        processed_files_path=various_flights_test_files,
+        database=spark_test_database,
+        job_run_id=1,
+        spark=spark,
+        rules_path=FLIGHTS_RULES_PATH.as_posix(),
+        submitted_files_path=various_flights_test_files,
+    )
+    
+    results = []
+    for res in dve_pipeline.cluster_pipeline_run():
+        results.append(res)
+    assert len(results) == 8

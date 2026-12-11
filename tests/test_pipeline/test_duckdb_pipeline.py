@@ -31,31 +31,35 @@ from .pipeline_helpers import (  # pylint: disable=unused-import
     planet_test_files,
     planets_data_after_business_rules,
     planets_data_after_data_contract,
+    various_flights_test_files
 )
 
+FLIGHTS_RULES_PATH = get_test_file_path("flights/flights.dischema.json")
 
 def test_audit_received_step(
     planet_test_files: str, temp_ddb_conn: Tuple[Path, DuckDBPyConnection]
 ):  # pylint: disable=redefined-outer-name
-    db_file, conn = temp_ddb_conn
-    with DDBAuditingManager(db_file.as_uri(), ThreadPoolExecutor(1), conn) as audit_manager:
-        dve_pipeline = DDBDVEPipeline(
-            processed_files_path=planet_test_files,
-            audit_tables=audit_manager,
-            job_run_id=1,
-            connection=conn,
-            rules_path=None,
-            submitted_files_path=planet_test_files,
-        )
-
-        sub_ids: Dict[str, SubmissionInfo] = {}
-        sub_files = dve_pipeline._get_submission_files_for_run()
-        for subs in sub_files:
-            sub_id = uuid4().hex
-            sub_info = dve_pipeline.audit_received_file(sub_id, *subs)
-            audit_manager.add_new_submissions([sub_info], 1)
-            audit_manager.mark_transform([sub_id])
-            sub_ids[sub_id] = sub_info
+    db_file, _ = temp_ddb_conn
+    dve_pipeline = DDBDVEPipeline(
+        processed_files_path=planet_test_files,
+        database_uri=db_file.as_uri(),
+        job_run_id=1,
+        rules_path=None,
+        submitted_files_path=planet_test_files,
+    )
+    
+    audit_manager = dve_pipeline._audit_tables
+    
+    sub_ids: Dict[str, SubmissionInfo] = {}
+    
+    
+    sub_files = dve_pipeline._get_submission_files_for_run()
+    for subs in sub_files:
+        sub_id = uuid4().hex
+        sub_info = dve_pipeline.audit_received_file(sub_id, *subs)
+        audit_manager.add_new_submissions([sub_info], 1)
+        audit_manager.mark_transform([sub_id])
+        sub_ids[sub_id] = sub_info
 
     for sub_info in sub_ids.values():
         assert isinstance(sub_info, SubmissionInfo)
@@ -77,29 +81,30 @@ def test_audit_received_step(
 def test_file_transformation_step(
     planet_test_files: str, temp_ddb_conn: Tuple[Path, DuckDBPyConnection]
 ):  # pylint: disable=redefined-outer-name
-    db_file, conn = temp_ddb_conn
-    with DDBAuditingManager(db_file.as_uri(), ThreadPoolExecutor(1), conn) as audit_manager:
-        dve_pipeline = DDBDVEPipeline(
+    db_file, _ = temp_ddb_conn
+    
+    dve_pipeline = DDBDVEPipeline(
             processed_files_path=planet_test_files,
-            audit_tables=audit_manager,
+            database_uri=db_file.as_uri(),
             job_run_id=1,
-            connection=conn,
             rules_path=get_test_file_path("planets/planets_ddb.dischema.json").as_posix(),
             submitted_files_path=planet_test_files,
         )
+    
+    audit_manager = dve_pipeline._audit_tables
 
-        sub_id = uuid4().hex
-        submitted_files = list(dve_pipeline._get_submission_files_for_run())[0]
-        submitted_files_info = dve_pipeline.audit_received_file(sub_id, *submitted_files)
+    sub_id = uuid4().hex
+    submitted_files = list(dve_pipeline._get_submission_files_for_run())[0]
+    submitted_files_info = dve_pipeline.audit_received_file(sub_id, *submitted_files)
 
-        output_path = Path(planet_test_files, sub_id, "transform")
+    output_path = Path(planet_test_files, sub_id, "transform")
 
-        success, failed = dve_pipeline.file_transformation_step(
-            pool=ThreadPoolExecutor(2), submissions_to_process=[submitted_files_info]
-        )
+    success, failed = dve_pipeline.file_transformation_step(
+        pool=ThreadPoolExecutor(2), submissions_to_process=[submitted_files_info]
+    )
 
-        assert len(success) == 1
-        assert len(failed) == 0
+    assert len(success) == 1
+    assert len(failed) == 0
 
     assert output_path.joinpath("planets").exists()
     assert pl_row_count(audit_manager.get_all_data_contract_submissions().pl()) == 1
@@ -107,61 +112,66 @@ def test_file_transformation_step(
     audit_result = audit_manager.get_all_error_report_submissions()
     assert len(audit_result[0]) == 0
     assert len(audit_result[1]) == 0
+    del audit_manager
 
 
 def test_data_contract_step(
     planet_data_after_file_transformation: Tuple[SubmissionInfo, str],
     temp_ddb_conn: Tuple[Path, DuckDBPyConnection],
 ):  # pylint: disable=redefined-outer-name
-    db_file, conn = temp_ddb_conn
+    db_file, _ = temp_ddb_conn
     sub_info, processed_file_path = planet_data_after_file_transformation
-    with DDBAuditingManager(db_file.as_uri(), ThreadPoolExecutor(1), conn) as audit_manager:
-        dve_pipeline = DDBDVEPipeline(
-            processed_files_path=processed_file_path,
-            audit_tables=audit_manager,
-            job_run_id=1,
-            connection=conn,
-            rules_path=PLANETS_RULES_PATH,
-            submitted_files_path=None,
-        )
+    dve_pipeline = DDBDVEPipeline(
+        processed_files_path=processed_file_path,
+        database_uri=db_file.as_uri(),
+        job_run_id=1,
+        rules_path=PLANETS_RULES_PATH,
+        submitted_files_path=None,
+    )
+    
+    audit_manager = dve_pipeline._audit_tables
 
-        success, failed = dve_pipeline.data_contract_step(
+    success, failed = dve_pipeline.data_contract_step(
             pool=ThreadPoolExecutor(2), file_transform_results=[(sub_info, SubmissionStatus())]
         )
 
-        assert len(success) == 1
-        assert not success[0][1].validation_failed
-        assert len(failed) == 0
-        assert Path(processed_file_path, sub_info.submission_id, "data_contract", "planets").exists()
+    assert len(success) == 1
+    assert not success[0][1].validation_failed
+    assert len(failed) == 0
+    assert Path(processed_file_path, sub_info.submission_id, "data_contract", "planets").exists()
 
     assert pl_row_count(audit_manager.get_all_business_rule_submissions().pl()) == 1
 
     audit_result = audit_manager.get_all_error_report_submissions()
     assert len(audit_result[0]) == 0
     assert len(audit_result[1]) == 0
-
+    del audit_manager
 
 def test_business_rule_step(
     planets_data_after_data_contract,
     temp_ddb_conn,
 ):  # pylint: disable=redefined-outer-name
-    db_file, conn = temp_ddb_conn
+    db_file, _ = temp_ddb_conn
     sub_info, processed_files_path = planets_data_after_data_contract
 
-    with DDBAuditingManager(db_file.as_uri(), ThreadPoolExecutor(1), conn) as audit_manager:
-        dve_pipeline = DDBDVEPipeline(
-            processed_files_path=processed_files_path,
-            audit_tables=audit_manager,
-            job_run_id=1,
-            connection=conn,
-            rules_path=PLANETS_RULES_PATH,
-            submitted_files_path=None,
-        )
+    
+    dve_pipeline = DDBDVEPipeline(
+        processed_files_path=processed_files_path,
+        database_uri=db_file.as_uri(),
+        job_run_id=1,
+        rules_path=PLANETS_RULES_PATH,
+        submitted_files_path=None,
+    )
+    
+    audit_manager = dve_pipeline._audit_tables
+    
+    with audit_manager:
         audit_manager.add_new_submissions([sub_info], job_run_id=1)
 
-        successful_files, unsuccessful_files, failed_processing = dve_pipeline.business_rule_step(
-            pool=ThreadPoolExecutor(2), files=[(sub_info, SubmissionStatus())]
-        )
+    
+    successful_files, unsuccessful_files, failed_processing = dve_pipeline.business_rule_step(
+        pool=ThreadPoolExecutor(2), files=[(sub_info, SubmissionStatus())]
+    )
 
     assert len(successful_files) == 1
     assert not successful_files[0][1].validation_failed
@@ -174,49 +184,52 @@ def test_business_rule_step(
 
     assert len(audit_result[0]) == 1
     assert len(audit_result[1]) == 0
+    del audit_manager
 
 
 def test_error_report_step(
     planets_data_after_business_rules,
     temp_ddb_conn,
 ):  # pylint: disable=redefined-outer-name
-    db_file, conn = temp_ddb_conn
+    db_file, _ = temp_ddb_conn
     submitted_file_info, processed_files_path, status = planets_data_after_business_rules
 
-    with DDBAuditingManager(db_file.as_uri(), ThreadPoolExecutor(1), conn) as audit_manager:
-        dve_pipeline = DDBDVEPipeline(
-            processed_files_path=processed_files_path,
-            audit_tables=audit_manager,
-            job_run_id=1,
-            connection=conn,
-            rules_path=PLANETS_RULES_PATH,
-            submitted_files_path=None,
-        )
+    
+    dve_pipeline = DDBDVEPipeline(
+        processed_files_path=processed_files_path,
+        database_uri=db_file.as_uri(),
+        job_run_id=1,
+        rules_path=PLANETS_RULES_PATH,
+        submitted_files_path=None,
+    )
+    
+    audit_manager = dve_pipeline._audit_tables
 
-        reports = dve_pipeline.error_report_step(
-            pool=ThreadPoolExecutor(2),
-            processed=[(submitted_file_info, status)],
-            failed_file_transformation=[],
-        )
+    reports = dve_pipeline.error_report_step(
+        pool=ThreadPoolExecutor(2),
+        processed=[(submitted_file_info, status)],
+        failed_file_transformation=[],
+    )
 
     assert len(reports) == 1
 
     audit_result = audit_manager.get_current_processing_info(submitted_file_info.submission_id)
     assert audit_result.processing_status == "success"
+    del audit_manager
 
 def test_get_submission_status(temp_ddb_conn):
-    db_file, conn = temp_ddb_conn
-    with DDBAuditingManager(db_file.as_uri(), connection = conn) as aud:
-        dve_pipeline = DDBDVEPipeline(
-                processed_files_path="fake_path",
-                audit_tables=aud,
-                job_run_id=1,
-                connection=conn,
-                rules_path=None,
-                submitted_files_path=None,
-            )
-        dve_pipeline._logger = Mock(spec=logging.Logger)
-         # add four submissions
+    db_file, _ = temp_ddb_conn
+    dve_pipeline = DDBDVEPipeline(
+            processed_files_path="fake_path",
+            database_uri=db_file.as_uri(),
+            job_run_id=1,
+            rules_path=None,
+            submitted_files_path=None,
+        )
+    dve_pipeline._logger = Mock(spec=logging.Logger)
+    audit_manager = dve_pipeline._audit_tables
+        # add four submissions
+    with audit_manager:
         sub_one = SubmissionInfo(
             submission_id="1",
             submitting_org="TEST",
@@ -238,8 +251,8 @@ def test_get_submission_status(temp_ddb_conn):
             datetime_received=datetime(2023, 9, 1, 12, 0, 0),
         )
         
-        aud.add_new_submissions([sub_one, sub_two])
-        aud.add_processing_records(
+        audit_manager.add_new_submissions([sub_one, sub_two])
+        audit_manager.add_processing_records(
             [
                 ProcessingStatusRecord(
                     submission_id=sub_one.submission_id, processing_status="error_report", submission_result="validation_failed"
@@ -249,21 +262,35 @@ def test_get_submission_status(temp_ddb_conn):
                 ),
             ]
         )
-        aud.add_submission_statistics_records([
+        audit_manager.add_submission_statistics_records([
             SubmissionStatisticsRecord(submission_id=sub_one.submission_id, record_count=5, number_submission_rejections=0, number_record_rejections=2, number_warnings=3),
         ])
         
-        sub_stats_one = dve_pipeline.get_submission_status("test", sub_one.submission_id)
-        assert sub_stats_one.submission_result == "validation_failed"
-        assert sub_stats_one.validation_failed
-        assert not sub_stats_one.processing_failed
-        assert sub_stats_one.number_of_records == 5
-        sub_stats_two = dve_pipeline.get_submission_status("test", sub_two.submission_id)
-        assert sub_stats_two.submission_result == "processing_failed"
-        assert not sub_stats_two.validation_failed
-        assert sub_stats_two.processing_failed
-        sub_stats_3 = dve_pipeline.get_submission_status("test", "3")
-        dve_pipeline._logger.warning.assert_called_once_with(
-            "Unable to determine status of submission_id: 3 in service test - assuming no issues."
-                )
-        assert sub_stats_3
+    sub_stats_one = dve_pipeline.get_submission_status("test", sub_one.submission_id)
+    assert sub_stats_one.submission_result == "validation_failed"
+    assert sub_stats_one.validation_failed
+    assert not sub_stats_one.processing_failed
+    assert sub_stats_one.number_of_records == 5
+    sub_stats_two = dve_pipeline.get_submission_status("test", sub_two.submission_id)
+    assert sub_stats_two.submission_result == "processing_failed"
+    assert not sub_stats_two.validation_failed
+    assert sub_stats_two.processing_failed
+    sub_stats_3 = dve_pipeline.get_submission_status("test", "3")
+    dve_pipeline._logger.warning.assert_called_once_with(
+        "Unable to determine status of submission_id: 3 in service test - assuming no issues."
+            )
+    assert sub_stats_3
+
+def test_multithreaded_full_run(temp_ddb_conn, various_flights_test_files):
+    db_file, _ = temp_ddb_conn
+    dve_pipeline = DDBDVEPipeline(
+        processed_files_path=various_flights_test_files,
+        database_uri=db_file.as_uri(),
+        job_run_id=1,
+        rules_path=FLIGHTS_RULES_PATH.as_posix(),
+        submitted_files_path=various_flights_test_files,
+    )
+    results = []
+    for res in dve_pipeline.cluster_pipeline_run():
+        results.append(res)
+    assert len(results) == 8

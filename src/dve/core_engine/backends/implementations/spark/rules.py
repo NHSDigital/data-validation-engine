@@ -531,3 +531,6 @@ class SparkStepImplementations(BaseStepImplementations[DataFrame]):  # pylint: d
     def _remove_cached_artifact(self, entities: SparkEntities, entity_name: EntityName):
         if _tbl := entities._entity_cache_tracker.pop(entity_name, None):  # pylint: disable=W0212
             self.spark_session.sql(f"DROP TABLE IF EXISTS {_tbl}")
+
+    def cleanup(self):
+        pass

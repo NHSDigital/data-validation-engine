@@ -210,3 +210,6 @@ class DuckDBDataContract(BaseDataContract[DuckDBPyRelation]):
                     self.logger.info("+ Converted to parquet")
 
         return entities, feedback_errors_uri, successful
+    
+    def cleanup(self):
+        self._connection.close()

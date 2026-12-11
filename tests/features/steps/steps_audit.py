@@ -7,8 +7,10 @@ from context_tools import get_pipeline, get_submission_info
 def add_audit_entries(context: Context):
     sub_info = get_submission_info(context)
     pipeline = get_pipeline(context)
-    pipeline._audit_tables.add_new_submissions([sub_info])
-    pipeline._audit_tables.mark_transform([sub_info.submission_id])
+    audit_manager = pipeline._audit_tables
+    with audit_manager:
+        audit_manager.add_new_submissions([sub_info])
+        audit_manager.mark_transform([sub_info.submission_id])
 
 
 @then("the latest audit record for the submission is marked with processing status {status}")

@@ -123,50 +123,51 @@ class FoundryDDBPipeline(DDBDVEPipeline):
         self, submission_info: SubmissionInfo
     ) -> tuple[Optional[URI], Optional[URI], URI]:
         """Sequential single submission pipeline runner"""
-        try:
-            sub_id: str = submission_info.submission_id
-            report_uri = None
-            if self._submitted_files_path:
-                self._move_submission_to_processing_files_path(submission_info)
-            self._audit_tables.add_new_submissions(submissions=[submission_info])
-            self._audit_tables.mark_transform(submission_ids=[sub_id])
-            sub_info, sub_status = self.file_transformation(submission_info=submission_info)
-            if not (sub_status.validation_failed or sub_status.processing_failed):
-                self._audit_tables.mark_data_contract(submission_ids=[sub_id])
-                sub_info, sub_status = self.apply_data_contract(
-                    submission_info=sub_info, submission_status=sub_status
-                )
-                self._audit_tables.mark_business_rules(
-                    submissions=[(sub_id, sub_status.validation_failed)]
-                )
-                sub_info, sub_status = self.apply_business_rules(
-                    submission_info=submission_info, submission_status=sub_status
-                )
+        with self._audit_tables:
+            try:
+                sub_id: str = submission_info.submission_id
+                report_uri = None
+                if self._submitted_files_path:
+                    self._move_submission_to_processing_files_path(submission_info)
+                self._audit_tables.add_new_submissions(submissions=[submission_info])
+                self._audit_tables.mark_transform(submission_ids=[sub_id])
+                sub_info, sub_status = self.file_transformation(submission_info=submission_info)
+                if not (sub_status.validation_failed or sub_status.processing_failed):
+                    self._audit_tables.mark_data_contract(submission_ids=[sub_id])
+                    sub_info, sub_status = self.apply_data_contract(
+                        submission_info=sub_info, submission_status=sub_status
+                    )
+                    self._audit_tables.mark_business_rules(
+                        submissions=[(sub_id, sub_status.validation_failed)]
+                    )
+                    sub_info, sub_status = self.apply_business_rules(
+                        submission_info=submission_info, submission_status=sub_status
+                    )
 
-            if not sub_status.processing_failed:
-                self._audit_tables.mark_error_report(
-                    submissions=[(sub_id, sub_status.submission_result)]
+                if not sub_status.processing_failed:
+                    self._audit_tables.mark_error_report(
+                        submissions=[(sub_id, sub_status.submission_result)]
+                    )
+                    sub_info, sub_status, sub_stats, report_uri = self.error_report(
+                        submission_info=submission_info, submission_status=sub_status
+                    )
+                    if sub_stats:
+                        self._audit_tables.add_submission_statistics_records(sub_stats=[sub_stats])
+                else:
+                    self._audit_tables.mark_failed(submissions=[sub_id])
+
+            except Exception as err:  # pylint: disable=W0718
+                self._logger.exception(
+                    f"During processing of submission_id: {sub_id}, this exception was raised:"
                 )
-                sub_info, sub_status, sub_stats, report_uri = self.error_report(
-                    submission_info=submission_info, submission_status=sub_status
+                dump_processing_errors(
+                    fh.joinuri(self.processed_files_path, submission_info.submission_id),
+                    "pipeline",
+                    [CriticalProcessingError.from_exception(err)],
                 )
-                if sub_stats:
-                    self._audit_tables.add_submission_statistics_records(sub_stats=[sub_stats])
-            else:
                 self._audit_tables.mark_failed(submissions=[sub_id])
-
-        except Exception as err:  # pylint: disable=W0718
-            self._logger.exception(
-                f"During processing of submission_id: {sub_id}, this exception was raised:"
-            )
-            dump_processing_errors(
-                fh.joinuri(self.processed_files_path, submission_info.submission_id),
-                "pipeline",
-                [CriticalProcessingError.from_exception(err)],
-            )
-            self._audit_tables.mark_failed(submissions=[sub_id])
-        finally:
-            audit_files_uri = self.persist_audit_records(submission_info=submission_info)
+            finally:
+                audit_files_uri = self.persist_audit_records(submission_info=submission_info)
         return (
             (
                 None

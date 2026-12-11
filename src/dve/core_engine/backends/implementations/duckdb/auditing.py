@@ -54,7 +54,6 @@ class DDBAuditor(BaseAuditor[DuckDBPyRelation]):
         )
         super().__init__(name=name, record_type=record_type)
         if not table_exists(self._connection, self._name):
-
             self._connection.sql(self.ddb_create_table_sql)
 
     @property
@@ -167,10 +166,11 @@ class DDBAuditingManager(BaseAuditingManager[DDBAuditor, DuckDBPyRelation]):
     def __init__(
         self,
         database_uri: URI,
-        pool: Optional[ExecutorType] = None,
+        run_in_background: bool = True,
         connection: Optional[DuckDBPyRelation] = None,
     ):
         self._database_uri = database_uri
+        self._run_in_background = run_in_background
         self._connection = (
             connection
             if connection
@@ -183,7 +183,6 @@ class DDBAuditingManager(BaseAuditingManager[DDBAuditor, DuckDBPyRelation]):
                 },
             )
         )
-        self._pool = pool
         super().__init__(
             processing_status=DDBAuditor(
                 record_type=ProcessingStatusRecord,
@@ -209,7 +208,7 @@ class DDBAuditingManager(BaseAuditingManager[DDBAuditor, DuckDBPyRelation]):
                 name="transfers",
                 connection=self._connection,  # type: ignore
             ),
-            pool=self._pool,
+            run_in_background=self._run_in_background
         )
 
     def combine_auditor_information(

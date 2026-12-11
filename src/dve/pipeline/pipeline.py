@@ -1,6 +1,7 @@
 # pylint: disable=protected-access,too-many-instance-attributes,too-many-arguments,line-too-long,too-many-lines
 """Generic Pipeline object to define how DVE should be interacted with."""
 
+from abc import abstractmethod
 import json
 import logging
 import re
@@ -64,10 +65,8 @@ class BaseDVEPipeline:
     def __init__(
         self,
         processed_files_path: URI,
-        audit_tables: BaseAuditingManager,
-        data_contract: BaseDataContract,
-        step_implementations: Optional[BaseStepImplementations[EntityType]],
         rules_path: Optional[URI],
+        audit_tables: BaseAuditingManager,
         submitted_files_path: Optional[URI],
         job_run_id: Optional[int] = None,
         logger: Optional[logging.Logger] = None,
@@ -77,19 +76,14 @@ class BaseDVEPipeline:
         self._processed_files_path = processed_files_path
         self._rules_path = rules_path
         self._job_run_id = job_run_id
-        self._audit_tables = audit_tables
-        self._data_contract = data_contract
-        self._step_implementations = step_implementations
         self._logger = logger or get_logger(__name__)
         self._summary_lock = Lock()
         self._rec_tracking_lock = Lock()
         self._aggregates_lock = Lock()
         self._backend_reader_kwargs = backend_reader_kwargs
-
-        if self._data_contract:
-            self._data_contract.logger = self._logger
-        if self._step_implementations:
-            self._step_implementations.logger = self._logger
+        self._dc_lock = Lock()
+        self._br_lock = Lock()
+        self._audit_tables = audit_tables
 
     @property
     def job_run_id(self) -> Optional[int]:
@@ -107,30 +101,24 @@ class BaseDVEPipeline:
         return self._rules_path
 
     @property
-    def data_contract(self) -> BaseDataContract:
-        """Data contract object to load and apply the rules to a given dataset."""
-        return self._data_contract
-
-    @property
-    def step_implementations(self) -> Optional[BaseStepImplementations[EntityType]]:
-        """The step implementations to apply the business rules to a given dataset"""
-        return self._step_implementations  # type: ignore
-
-    @property
     def backend_reader_kwargs(self) -> dict[str, Any] | None:
         """Important required arguments for all readers related to the specific backend
         that can't be specified at time of writing config eg. duckdb connection"""
         return self._backend_reader_kwargs
 
+    @abstractmethod
+    def get_data_contract(self) -> BaseDataContract:
+        pass
+    
+    def get_step_implementations_and_ref_data(
+        self, 
+        reference_data_config: dict[str, ReferenceConfig]
+        ) -> tuple[BaseStepImplementations, BaseRefDataLoader]:
+        raise NotImplementedError
+
     @staticmethod
     def get_entity_count(entity: EntityType) -> int:
         """Get a row count of an entity stored as parquet"""
-        raise NotImplementedError()
-
-    def init_reference_data_loader(
-        self, reference_data_config: dict[EntityName, ReferenceConfig], **kwargs
-    ) -> BaseRefDataLoader:
-        """Get reference data loader if required for business rules"""
         raise NotImplementedError()
 
     def get_submission_status(
@@ -270,57 +258,59 @@ class BaseDVEPipeline:
         """Set files as being received and mark them for file transformation"""
         self._logger.info("Starting audit received file service")
         audit_received_futures: list[tuple[str, FileURI, Future]] = []
-        for submission_file in submitted_files:
-            data_uri, metadata_uri = submission_file
-            submission_id = uuid4().hex
-            future = pool.submit(self.audit_received_file, submission_id, data_uri, metadata_uri)
-            audit_received_futures.append((submission_id, data_uri, future))
+        
+        with self._audit_tables as audit_manager:
+            for submission_file in submitted_files:
+                data_uri, metadata_uri = submission_file
+                submission_id = uuid4().hex
+                future = pool.submit(self.audit_received_file, submission_id, data_uri, metadata_uri)
+                audit_received_futures.append((submission_id, data_uri, future))
 
-        success: list[SubmissionInfo] = []
-        failed: list[SubmissionInfo] = []
-        for submission_id, submission_file_uri, future in audit_received_futures:
-            try:
-                submission_info = future.result()
-            except AssertionError as exc:
-                self._logger.error(f"audit_received_file raised exception: {exc}")
-                raise exc
-            except PERMISSIBLE_EXCEPTIONS as exc:
-                self._logger.warning(
-                    f"audit_received_file raised exception: {exc}. Will be retried later."
-                )
-                continue
-            except Exception as exc:  # pylint: disable=W0703
-                self._logger.exception("audit_received_file raised exception:")
-                dump_processing_errors(
-                    fh.joinuri(self.processed_files_path, submission_id),
-                    "audit_received",
-                    [CriticalProcessingError.from_exception(exc)],
-                )
-                # sub_info should at least
-                # be populated with file_name and file_extension
-                failed.append(
-                    SubmissionInfo(
-                        submission_id=submission_id,
-                        dataset_id=None,
-                        file_name=fh.get_file_stem(submission_file_uri),
-                        file_extension=fh.get_file_suffix(submission_file_uri),
+            success: list[SubmissionInfo] = []
+            failed: list[SubmissionInfo] = []
+            for submission_id, submission_file_uri, future in audit_received_futures:
+                try:
+                    submission_info = future.result()
+                except AssertionError as exc:
+                    self._logger.error(f"audit_received_file raised exception: {exc}")
+                    raise exc
+                except PERMISSIBLE_EXCEPTIONS as exc:
+                    self._logger.warning(
+                        f"audit_received_file raised exception: {exc}. Will be retried later."
                     )
+                    continue
+                except Exception as exc:  # pylint: disable=W0703
+                    self._logger.exception("audit_received_file raised exception:")
+                    dump_processing_errors(
+                        fh.joinuri(self.processed_files_path, submission_id),
+                        "audit_received",
+                        [CriticalProcessingError.from_exception(exc)],
+                    )
+                    # sub_info should at least
+                    # be populated with file_name and file_extension
+                    failed.append(
+                        SubmissionInfo(
+                            submission_id=submission_id,
+                            dataset_id=None,
+                            file_name=fh.get_file_stem(submission_file_uri),
+                            file_extension=fh.get_file_suffix(submission_file_uri),
+                        )
+                    )
+                    continue
+                if isinstance(submission_info, SubmissionInfo):
+                    success.append(submission_info)
+                else:
+                    failed.append(submission_info)
+            if len(success + failed) > 0:
+                audit_manager.add_new_submissions(success + failed, job_run_id=self.job_run_id)
+            if len(success) > 0:
+                audit_manager.mark_transform(
+                    list(map(lambda x: x.submission_id, success)), job_run_id=self.job_run_id
                 )
-                continue
-            if isinstance(submission_info, SubmissionInfo):
-                success.append(submission_info)
-            else:
-                failed.append(submission_info)
-        if len(success + failed) > 0:
-            self._audit_tables.add_new_submissions(success + failed, job_run_id=self.job_run_id)
-        if len(success) > 0:
-            self._audit_tables.mark_transform(
-                list(map(lambda x: x.submission_id, success)), job_run_id=self.job_run_id
-            )
-        if len(failed) > 0:
-            self._audit_tables.mark_failed(
-                list(map(lambda x: x.submission_id, failed)), job_run_id=self.job_run_id
-            )
+            if len(failed) > 0:
+                audit_manager.mark_failed(
+                    list(map(lambda x: x.submission_id, failed)), job_run_id=self.job_run_id
+                )
 
         return success, failed
 
@@ -370,66 +360,67 @@ class BaseDVEPipeline:
         """Step to transform files from their original format into parquet files"""
         self._logger.info("Starting file transformation service")
         file_transform_futures: list[tuple[SubmissionInfo, Future]] = []
+        
+        with self._audit_tables as audit_manager:
+            for submission_info in submissions_to_process:
+                # add audit entry
+                future = pool.submit(self.file_transformation, submission_info)
+                file_transform_futures.append((submission_info, future))
 
-        for submission_info in submissions_to_process:
-            # add audit entry
-            future = pool.submit(self.file_transformation, submission_info)
-            file_transform_futures.append((submission_info, future))
+            success: list[tuple[SubmissionInfo, SubmissionStatus]] = []
+            failed: list[tuple[SubmissionInfo, SubmissionStatus]] = []
+            failed_processing: list[tuple[SubmissionInfo, SubmissionStatus]] = []
 
-        success: list[tuple[SubmissionInfo, SubmissionStatus]] = []
-        failed: list[tuple[SubmissionInfo, SubmissionStatus]] = []
-        failed_processing: list[tuple[SubmissionInfo, SubmissionStatus]] = []
-
-        for sub_info, future in file_transform_futures:
-            try:
-                # sub_info passed here either return SubInfo or dict. If SubInfo, not actually
-                # modified in anyway during this step.
-                submission_info: SubmissionInfo  # type: ignore
-                submission_status: SubmissionStatus
-                submission_info, submission_status = future.result()
-                if submission_status.validation_failed:
-                    failed.append((submission_info, submission_status))
-                else:
-                    success.append((submission_info, submission_status))
-            except PERMISSIBLE_EXCEPTIONS as exc:
-                self._logger.warning(
-                    f"File transformation raised exception: {exc}. Will be retried later."
-                )
-                continue
-            except Exception as exc:  # pylint: disable=W0703
-                self._logger.exception("File transformation raised exception:")
-                dump_processing_errors(
-                    fh.joinuri(self.processed_files_path, sub_info.submission_id),
-                    "file_transformation",
-                    [CriticalProcessingError.from_exception(exc)],
-                )
-                submission_status = SubmissionStatus(processing_failed=True)
-                failed_processing.append((sub_info, submission_status))
-                continue
-
-        if len(success) > 0:
-            self._audit_tables.mark_data_contract(
-                list(starmap(lambda x, _: x.submission_id, success)), job_run_id=self.job_run_id
-            )
-
-        if len(failed) > 0:
-            self._audit_tables.mark_error_report(
-                list(
-                    starmap(
-                        lambda x, _: (
-                            x.submission_id,
-                            "validation_failed",
-                        ),
-                        failed,
+            for sub_info, future in file_transform_futures:
+                try:
+                    # sub_info passed here either return SubInfo or dict. If SubInfo, not actually
+                    # modified in anyway during this step.
+                    submission_info: SubmissionInfo  # type: ignore
+                    submission_status: SubmissionStatus
+                    submission_info, submission_status = future.result()
+                    if submission_status.validation_failed:
+                        failed.append((submission_info, submission_status))
+                    else:
+                        success.append((submission_info, submission_status))
+                except PERMISSIBLE_EXCEPTIONS as exc:
+                    self._logger.warning(
+                        f"File transformation raised exception: {exc}. Will be retried later."
                     )
-                ),
-                job_run_id=self.job_run_id,
-            )
+                    continue
+                except Exception as exc:  # pylint: disable=W0703
+                    self._logger.exception("File transformation raised exception:")
+                    dump_processing_errors(
+                        fh.joinuri(self.processed_files_path, sub_info.submission_id),
+                        "file_transformation",
+                        [CriticalProcessingError.from_exception(exc)],
+                    )
+                    submission_status = SubmissionStatus(processing_failed=True)
+                    failed_processing.append((sub_info, submission_status))
+                    continue
 
-        if len(failed_processing) > 0:
-            self._audit_tables.mark_failed(
-                [si.submission_id for si, _ in failed_processing], job_run_id=self.job_run_id
-            )
+                if len(success) > 0:
+                    audit_manager.mark_data_contract(
+                        list(starmap(lambda x, _: x.submission_id, success)), job_run_id=self.job_run_id
+                    )
+
+                if len(failed) > 0:
+                    audit_manager.mark_error_report(
+                        list(
+                            starmap(
+                                lambda x, _: (
+                                    x.submission_id,
+                                    "validation_failed",
+                                ),
+                                failed,
+                            )
+                        ),
+                        job_run_id=self.job_run_id,
+                    )
+
+                if len(failed_processing) > 0:
+                    audit_manager.mark_failed(
+                        [si.submission_id for si, _ in failed_processing], job_run_id=self.job_run_id
+                    )
 
         return success, failed
 
@@ -456,33 +447,37 @@ class BaseDVEPipeline:
         fh.create_directory(write_to)  # simply for local file systems
 
         _, config, model_config = load_config(submission_info.dataset_id, self.rules_path)
-        entities: Entities = EntityManager(entities={})
-        entity_locations = {}
+        
+        
+        with self.get_data_contract() as data_contract:
+        
+            entities: Entities = EntityManager(entities={})
+            entity_locations = {}
 
-        for path, _ in fh.iter_prefix(read_from):
-            entity_locations[fh.get_file_name(path)] = path
-            entities[fh.get_file_name(path)] = self.data_contract.add_record_index(
-                self.data_contract.read_parquet(path)
+            for path, _ in fh.iter_prefix(read_from):
+                entity_locations[fh.get_file_name(path)] = path
+                entities[fh.get_file_name(path)] = data_contract.add_record_index(
+                    data_contract.read_parquet(path)
+                )
+
+            key_fields = {model: conf.reporting_fields for model, conf in model_config.items()}
+
+            entities, feedback_errors_uri, _success = data_contract.apply_data_contract(  # type: ignore
+                working_dir, entities, entity_locations, config.get_contract_metadata(), key_fields
             )
 
-        key_fields = {model: conf.reporting_fields for model, conf in model_config.items()}
+            entitity: data_contract.__entity_type__  # type: ignore
+            for entity_name, entitity in entities.items():
+                data_contract.write_parquet(entitity, fh.joinuri(write_to, entity_name))
 
-        entities, feedback_errors_uri, _success = self.data_contract.apply_data_contract(  # type: ignore
-            working_dir, entities, entity_locations, config.get_contract_metadata(), key_fields
-        )
+            validation_failed: bool = False
+            if fh.get_resource_exists(feedback_errors_uri):
+                messages = load_feedback_messages(feedback_errors_uri)
 
-        entitity: self.data_contract.__entity_type__  # type: ignore
-        for entity_name, entitity in entities.items():
-            self.data_contract.write_parquet(entitity, fh.joinuri(write_to, entity_name))
+                validation_failed = any(not user_message.is_informational for user_message in messages)
 
-        validation_failed: bool = False
-        if fh.get_resource_exists(feedback_errors_uri):
-            messages = load_feedback_messages(feedback_errors_uri)
-
-            validation_failed = any(not user_message.is_informational for user_message in messages)
-
-        if validation_failed:
-            submission_status.validation_failed = True
+            if validation_failed:
+                submission_status.validation_failed = True
 
         return submission_info, submission_status
 
@@ -498,58 +493,58 @@ class BaseDVEPipeline:
         processed_files: list[tuple[SubmissionInfo, SubmissionStatus]] = []
         failed_processing: list[tuple[SubmissionInfo, SubmissionStatus]] = []
         dc_futures: list[tuple[SubmissionInfo, SubmissionStatus, Future]] = []
-
-        for info, sub_status in file_transform_results:
-            sub_status = (
-                sub_status
-                if sub_status
-                else self.get_submission_status("data_contract", info.submission_id)
-            )
-            dc_futures.append(
-                (
-                    info,
-                    sub_status,  # type: ignore
-                    pool.submit(self.apply_data_contract, info, sub_status),
+        with self._audit_tables as audit_manager:
+            for info, sub_status in file_transform_results:
+                sub_status = (
+                    sub_status
+                    if sub_status
+                    else self.get_submission_status("data_contract", info.submission_id)
                 )
-            )
-
-        for sub_info, sub_status, future in dc_futures:
-            try:
-                submission_info: SubmissionInfo
-                submission_status: SubmissionStatus
-                submission_info, submission_status = future.result()
-            except PERMISSIBLE_EXCEPTIONS as exc:
-                self._logger.warning(
-                    f"Data Contract raised exception: {exc}. Will be retried later."
+                dc_futures.append(
+                    (
+                        info,
+                        sub_status,  # type: ignore
+                        pool.submit(self.apply_data_contract, info, sub_status),
+                    )
                 )
-                continue
-            except Exception as exc:  # pylint: disable=W0703
-                self._logger.exception("Data Contract raised exception:")
-                dump_processing_errors(
-                    fh.joinuri(self.processed_files_path, sub_info.submission_id),
-                    "data_contract",
-                    [CriticalProcessingError.from_exception(exc)],
+
+            for sub_info, sub_status, future in dc_futures:
+                try:
+                    submission_info: SubmissionInfo
+                    submission_status: SubmissionStatus
+                    submission_info, submission_status = future.result()
+                except PERMISSIBLE_EXCEPTIONS as exc:
+                    self._logger.warning(
+                        f"Data Contract raised exception: {exc}. Will be retried later."
+                    )
+                    continue
+                except Exception as exc:  # pylint: disable=W0703
+                    self._logger.exception("Data Contract raised exception:")
+                    dump_processing_errors(
+                        fh.joinuri(self.processed_files_path, sub_info.submission_id),
+                        "data_contract",
+                        [CriticalProcessingError.from_exception(exc)],
+                    )
+                    sub_status.processing_failed = True
+                    failed_processing.append((sub_info, sub_status))
+                    continue
+
+                processed_files.append((submission_info, submission_status))
+
+            if len(processed_files) > 0:
+                audit_manager.mark_business_rules(
+                    [
+                        (sub_info.submission_id, submission_status.validation_failed)  # type: ignore
+                        for sub_info, submission_status in processed_files
+                    ],
+                    job_run_id=self.job_run_id,
                 )
-                sub_status.processing_failed = True
-                failed_processing.append((sub_info, sub_status))
-                continue
 
-            processed_files.append((submission_info, submission_status))
-
-        if len(processed_files) > 0:
-            self._audit_tables.mark_business_rules(
-                [
-                    (sub_info.submission_id, submission_status.validation_failed)  # type: ignore
-                    for sub_info, submission_status in processed_files
-                ],
-                job_run_id=self.job_run_id,
-            )
-
-        if len(failed_processing) > 0:
-            self._audit_tables.mark_failed(
-                [sub_info.submission_id for sub_info, _ in failed_processing],
-                job_run_id=self.job_run_id,
-            )
+            if len(failed_processing) > 0:
+                audit_manager.mark_failed(
+                    [sub_info.submission_id for sub_info, _ in failed_processing],
+                    job_run_id=self.job_run_id,
+                )
 
         return processed_files, failed_processing
 
@@ -608,197 +603,196 @@ class BaseDVEPipeline:
 
         if not self.processed_files_path:
             raise AttributeError("processed files path has not been provided.")
-
-        if not self._step_implementations:
-            raise AttributeError("step implementations has not been provided.")
-
+        
         _, config, model_config = load_config(submission_info.dataset_id, self.rules_path)
-        working_directory: URI = fh.joinuri(
-            self._processed_files_path, submission_info.submission_id
-        )
-        ref_data = config.get_reference_data_config()
-        reference_data: BaseRefDataLoader = self.init_reference_data_loader(
-            reference_data_config=ref_data
-        )
-        rules = config.get_rule_metadata()
-        entities = {}
-        contract = fh.joinuri(
-            self.processed_files_path, submission_info.submission_id, "data_contract"
-        )
+        ref_data_config = config.get_reference_data_config()
+        
+        step_implementations, reference_data = self.get_step_implementations_and_ref_data(ref_data_config)
 
-        for parquet_uri, _ in fh.iter_prefix(contract):
-            file_name = fh.get_file_name(parquet_uri)
-            entities[file_name] = self.step_implementations.add_record_index(  # type: ignore
-                self.step_implementations.read_parquet(parquet_uri)  # type: ignore
+        with step_implementations:
+            working_directory: URI = fh.joinuri(
+                self._processed_files_path, submission_info.submission_id
+            )
+            
+            rules = config.get_rule_metadata()
+            entities = {}
+            contract = fh.joinuri(
+                self.processed_files_path, submission_info.submission_id, "data_contract"
             )
 
-        sub_info_entity = (
-            self._audit_tables._submission_info.conv_to_entity(  # pylint: disable=protected-access
-                [submission_info]
-            )
-        )
-        reference_data.entity_cache["dve_submission_info"] = sub_info_entity
+            for parquet_uri, _ in fh.iter_prefix(contract):
+                file_name = fh.get_file_name(parquet_uri)
+                entities[file_name] = step_implementations.add_record_index(  # type: ignore
+                    step_implementations.read_parquet(parquet_uri)  # type: ignore
+                )
 
-        entity_manager = EntityManager(
-            entities=entities,
-            reference_data=reference_data,
-            submission_id=submission_info.submission_id,
-        )
-
-        key_fields = {model: conf.reporting_fields for model, conf in model_config.items()}
-
-        entity_hierarchy = EntityHierarchy.from_engine_config(config)
-
-        _errors_uri, rules_success = self.step_implementations.apply_rules(  # type: ignore
-            working_directory,
-            entity_manager,
-            rules,
-            key_fields,
-        )
-
-        rule_messages = load_feedback_messages(
-            get_feedback_errors_uri(working_directory, "business_rules")
-        )
-        if (
-            any(not rule_message.is_informational for rule_message in rule_messages)
-            or submission_status.validation_failed
-        ):
-            submission_status.validation_failed = True
-        if not rules_success:
-            submission_status.processing_failed = True
-            self._step_implementations.clear_entity_cache(entity_manager)
-            return submission_info, submission_status
-
-        for entity_name, entity in entity_manager.entities.items():
-            # Note BI filtering done within the apply_rules
-            self._logger.info(f"applying data contract filter to {entity_name}.")
-            filtered_entity = self._step_implementations.filter_data_contract_record_rejections(
-                working_directory,
-                entity,
-                entity_name,
-            )
-            projected = self._step_implementations.write_parquet(  # type: ignore
-                filtered_entity,
-                fh.joinuri(
-                    self.processed_files_path,
-                    submission_info.submission_id,
-                    "temp_business_rules",
-                    entity_name,
-                ),
-            )
-            entity_manager.entities[entity_name] = self._step_implementations.read_parquet(  # type: ignore
-                projected
-            )
-
-        self._step_implementations.clear_entity_cache(entity_manager)
-
-        _, orph_issues_1 = self._step_implementations.identify_and_remove_orphans(  # type: ignore
-            working_directory,
-            entity_manager,
-            entity_hierarchy,
-            key_fields,
-        )
-
-        _, grp_issues_1 = self._step_implementations.identify_and_remove_missing_mandatory_groups(  # type: ignore
-            working_directory,
-            entity_manager,
-            entity_hierarchy,
-            key_fields,
-        )
-
-        # Perform a second time incase the mandatory groups result in new orphans
-        _, orph_issues_2 = self._step_implementations.identify_and_remove_orphans(  # type: ignore
-            working_directory,
-            entity_manager,
-            entity_hierarchy,
-            key_fields,
-        )
-
-        entity_issues: dict[EntityName, bool] = {
-            entity: any(
-                val
-                for val in (
-                    orph_issues_1.get(entity, False),
-                    grp_issues_1.get(entity, False),
-                    orph_issues_2.get(entity, False),
+            sub_info_entity = (
+                self._audit_tables._submission_info.conv_to_entity(  # pylint: disable=protected-access
+                    [submission_info]
                 )
             )
-            for entity in orph_issues_1.keys()
-        }
+            reference_data.entity_cache["dve_submission_info"] = sub_info_entity # will this still work?
 
-        unchanged_entities: list[EntityName] = []
-        for entity_name, entity in entity_manager.entities.items():
-            if entity_issues.get(entity_name, False):
-                self._logger.info(f"Writing {entity_name} out to disk.")
-                final_projection = self._step_implementations.write_parquet(  # type: ignore
+            entity_manager = EntityManager(
+                entities=entities,
+                reference_data=reference_data,
+                submission_id=submission_info.submission_id,
+            )
+
+            key_fields = {model: conf.reporting_fields for model, conf in model_config.items()}
+
+            entity_hierarchy = EntityHierarchy.from_engine_config(config)
+
+            _errors_uri, rules_success = step_implementations.apply_rules(  # type: ignore
+                working_directory,
+                entity_manager,
+                rules,
+                key_fields,
+            )
+
+            rule_messages = load_feedback_messages(
+                get_feedback_errors_uri(working_directory, "business_rules")
+            )
+            if (
+                any(not rule_message.is_informational for rule_message in rule_messages)
+                or submission_status.validation_failed
+            ):
+                submission_status.validation_failed = True
+            if not rules_success:
+                submission_status.processing_failed = True
+                step_implementations.clear_entity_cache(entity_manager)
+                return submission_info, submission_status
+
+            for entity_name, entity in entity_manager.entities.items():
+                # Note BI filtering done within the apply_rules
+                self._logger.info(f"applying data contract filter to {entity_name}.")
+                filtered_entity = step_implementations.filter_data_contract_record_rejections(
+                    working_directory,
                     entity,
+                    entity_name,
+                )
+                projected = step_implementations.write_parquet(  # type: ignore
+                    filtered_entity,
                     fh.joinuri(
+                        self.processed_files_path,
+                        submission_info.submission_id,
+                        "temp_business_rules",
+                        entity_name,
+                    ),
+                )
+                entity_manager.entities[entity_name] = step_implementations.read_parquet(  # type: ignore
+                    projected
+                )
+
+            step_implementations.clear_entity_cache(entity_manager)
+
+            _, orph_issues_1 = step_implementations.identify_and_remove_orphans(  # type: ignore
+                working_directory,
+                entity_manager,
+                entity_hierarchy,
+                key_fields,
+            )
+
+            _, grp_issues_1 = step_implementations.identify_and_remove_missing_mandatory_groups(  # type: ignore
+                working_directory,
+                entity_manager,
+                entity_hierarchy,
+                key_fields,
+            )
+
+            # Perform a second time incase the mandatory groups result in new orphans
+            _, orph_issues_2 = step_implementations.identify_and_remove_orphans(  # type: ignore
+                working_directory,
+                entity_manager,
+                entity_hierarchy,
+                key_fields,
+            )
+
+            entity_issues: dict[EntityName, bool] = {
+                entity: any(
+                    val
+                    for val in (
+                        orph_issues_1.get(entity, False),
+                        grp_issues_1.get(entity, False),
+                        orph_issues_2.get(entity, False),
+                    )
+                )
+                for entity in orph_issues_1.keys()
+            }
+
+            unchanged_entities: list[EntityName] = []
+            for entity_name, entity in entity_manager.entities.items():
+                if entity_issues.get(entity_name, False):
+                    self._logger.info(f"Writing {entity_name} out to disk.")
+                    final_projection = step_implementations.write_parquet(  # type: ignore
+                        entity,
+                        fh.joinuri(
+                            self.processed_files_path,
+                            submission_info.submission_id,
+                            "business_rules",
+                            entity_name,
+                        ),
+                    )
+
+                    entity_manager.entities[entity_name] = step_implementations.read_parquet(  # type: ignore
+                        final_projection
+                    )
+                else:
+                    unchanged_entities.append(entity_name)
+
+            for entity_name in unchanged_entities:
+                self._logger.info(f"Moving {entity_name} from temp_business_rules to business_rules")
+                final_projection = fh.move_resource(
+                    source_uri=fh.joinuri(
+                        self.processed_files_path,
+                        submission_info.submission_id,
+                        "temp_business_rules",
+                        entity_name,
+                    ),
+                    target_uri=fh.joinuri(
                         self.processed_files_path,
                         submission_info.submission_id,
                         "business_rules",
                         entity_name,
                     ),
+                    overwrite=True,
                 )
 
-                entity_manager.entities[entity_name] = self._step_implementations.read_parquet(  # type: ignore
+                entity_manager.entities[entity_name] = step_implementations.read_parquet(  # type: ignore
                     final_projection
                 )
-            else:
-                unchanged_entities.append(entity_name)
 
-        for entity_name in unchanged_entities:
-            self._logger.info(f"Moving {entity_name} from temp_business_rules to business_rules")
-            final_projection = fh.move_resource(
-                source_uri=fh.joinuri(
-                    self.processed_files_path,
-                    submission_info.submission_id,
-                    "temp_business_rules",
-                    entity_name,
-                ),
-                target_uri=fh.joinuri(
-                    self.processed_files_path,
-                    submission_info.submission_id,
-                    "business_rules",
-                    entity_name,
-                ),
-                overwrite=True,
-            )
+            step_implementations.clear_entity_cache(entity_manager)  # type: ignore
 
-            entity_manager.entities[entity_name] = self._step_implementations.read_parquet(  # type: ignore
-                final_projection
-            )
-
-        self._step_implementations.clear_entity_cache(entity_manager)  # type: ignore
-
-        fh.remove_prefix(
-            fh.joinuri(
-                self.processed_files_path, submission_info.submission_id, "temp_business_rules"
-            ),
-            recursive=True,
-        )
-
-        self.check_mandatory_entities_have_records(
-            working_directory, entity_manager, entity_hierarchy
-        )
-
-        submission_status.number_of_records = self.get_entity_count(
-            entity=self.step_implementations.read_parquet(  # type: ignore
+            fh.remove_prefix(
                 fh.joinuri(
-                    self.processed_files_path,
-                    submission_info.submission_id,
-                    "data_contract",
-                    rules.global_variables.get("entity", submission_info.dataset_id),
+                    self.processed_files_path, submission_info.submission_id, "temp_business_rules"
+                ),
+                recursive=True,
+            )
+
+            self.check_mandatory_entities_have_records(
+                working_directory, entity_manager, entity_hierarchy
+            )
+
+            submission_status.number_of_records = self.get_entity_count(
+                entity=step_implementations.read_parquet(  # type: ignore
+                    fh.joinuri(
+                        self.processed_files_path,
+                        submission_info.submission_id,
+                        "data_contract",
+                        rules.global_variables.get("entity", submission_info.dataset_id),
+                    )
                 )
             )
-        )
-        submission_status.number_of_records_rejected = (
-            submission_status.number_of_records
-            - self.get_entity_count(
-                entity_manager.entities[
-                    rules.global_variables.get("entity", submission_info.dataset_id)
-                ]
+            submission_status.number_of_records_rejected = (
+                submission_status.number_of_records
+                - self.get_entity_count(
+                    entity_manager.entities[
+                        rules.global_variables.get("entity", submission_info.dataset_id)
+                    ]
+                )
             )
-        )
 
         return submission_info, submission_status
 
@@ -814,66 +808,67 @@ class BaseDVEPipeline:
         """Step to apply business rules (Step impl) to a typed parquet file"""
         self._logger.info("Starting business rules service")
         future_files: list[tuple[SubmissionInfo, SubmissionStatus, Future]] = []
-
-        for submission_info, submission_status in files:
-            submission_status = (
-                submission_status
-                if submission_status
-                else self.get_submission_status(
-                    step_name="business_rules",
-                    submission_id=submission_info.submission_id,
+        
+        with self._audit_tables as audit_manager:
+            for submission_info, submission_status in files:
+                submission_status = (
+                    submission_status
+                    if submission_status
+                    else self.get_submission_status(
+                        step_name="business_rules",
+                        submission_id=submission_info.submission_id,
+                    )
                 )
-            )
-            future_files.append(
-                (
-                    submission_info,
-                    submission_status,
-                    pool.submit(self.apply_business_rules, submission_info, submission_status),
+                future_files.append(
+                    (
+                        submission_info,
+                        submission_status,
+                        pool.submit(self.apply_business_rules, submission_info, submission_status),
+                    )
                 )
-            )
 
-        failed_processing: list[tuple[SubmissionInfo, SubmissionStatus]] = []
-        unsucessful_files: list[tuple[SubmissionInfo, SubmissionStatus]] = []
-        successful_files: list[tuple[SubmissionInfo, SubmissionStatus]] = []
+            failed_processing: list[tuple[SubmissionInfo, SubmissionStatus]] = []
+            unsucessful_files: list[tuple[SubmissionInfo, SubmissionStatus]] = []
+            successful_files: list[tuple[SubmissionInfo, SubmissionStatus]] = []
 
-        for sub_info, sub_status, future in future_files:
-            try:
-                submission_info: SubmissionInfo  # type: ignore
-                submission_status: SubmissionStatus  # type: ignore
-                submission_info, submission_status = future.result()
-                if submission_status.validation_failed:  # type: ignore
-                    unsucessful_files.append((submission_info, submission_status))  # type: ignore
-                else:
-                    successful_files.append((submission_info, submission_status))  # type: ignore
-            except PERMISSIBLE_EXCEPTIONS as exc:
-                self._logger.warning(
-                    f"Business Rules raised exception: {exc}. Will be retried later."
+            for sub_info, sub_status, future in future_files:
+                try:
+                    submission_info: SubmissionInfo  # type: ignore
+                    submission_status: SubmissionStatus  # type: ignore
+                    submission_info, submission_status = future.result()
+                    if submission_status.validation_failed:  # type: ignore
+                        unsucessful_files.append((submission_info, submission_status))  # type: ignore
+                    else:
+                        successful_files.append((submission_info, submission_status))  # type: ignore
+                except PERMISSIBLE_EXCEPTIONS as exc:
+                    self._logger.warning(
+                        f"Business Rules raised exception: {exc}. Will be retried later."
+                    )
+                    continue
+                except Exception as exc:  # pylint: disable=W0703
+                    self._logger.exception("Business Rules raised exception:")
+                    dump_processing_errors(
+                        fh.joinuri(self.processed_files_path, sub_info.submission_id),
+                        "business_rules",
+                        [CriticalProcessingError.from_exception(exc)],
+                    )
+                    sub_status.processing_failed = True
+                    failed_processing.append((sub_info, sub_status))
+                    continue
+
+            if len(unsucessful_files + successful_files) > 0:
+                audit_manager.mark_error_report(
+                    [
+                        (sub_info.submission_id, status.submission_result)
+                        for sub_info, status in successful_files + unsucessful_files
+                    ],
+                    job_run_id=self.job_run_id,
                 )
-                continue
-            except Exception as exc:  # pylint: disable=W0703
-                self._logger.exception("Business Rules raised exception:")
-                dump_processing_errors(
-                    fh.joinuri(self.processed_files_path, sub_info.submission_id),
-                    "business_rules",
-                    [CriticalProcessingError.from_exception(exc)],
+
+            if len(failed_processing) > 0:
+                audit_manager.mark_failed(
+                    [si.submission_id for si, _ in failed_processing], job_run_id=self.job_run_id
                 )
-                sub_status.processing_failed = True
-                failed_processing.append((sub_info, sub_status))
-                continue
-
-        if len(unsucessful_files + successful_files) > 0:
-            self._audit_tables.mark_error_report(
-                [
-                    (sub_info.submission_id, status.submission_result)
-                    for sub_info, status in successful_files + unsucessful_files
-                ],
-                job_run_id=self.job_run_id,
-            )
-
-        if len(failed_processing) > 0:
-            self._audit_tables.mark_failed(
-                [si.submission_id for si, _ in failed_processing], job_run_id=self.job_run_id
-            )
 
         return successful_files, unsucessful_files, failed_processing
 
@@ -1061,87 +1056,88 @@ class BaseDVEPipeline:
             tuple[SubmissionInfo, SubmissionStatus, Union[None, SubmissionStatisticsRecord], URI]
         ] = []
         failed_processing: list[tuple[SubmissionInfo, SubmissionStatus]] = []
-
-        for info, status in processed:
-            status = (
-                status
-                if status
-                else self.get_submission_status(
-                    step_name="error_report",
-                    submission_id=info.submission_id,
+        with self._audit_tables as audit_manager:
+            for info, status in processed:
+                status = (
+                    status
+                    if status
+                    else self.get_submission_status(
+                        step_name="error_report",
+                        submission_id=info.submission_id,
+                    )
                 )
-            )
-            futures.append((info, status, pool.submit(self.error_report, info, status)))
+                futures.append((info, status, pool.submit(self.error_report, info, status)))
 
-        for info_dict, status in failed_file_transformation:
-            status.number_of_records = 0
-            futures.append((info_dict, status, pool.submit(self.error_report, info_dict, status)))
+            for info_dict, status in failed_file_transformation:
+                status.number_of_records = 0
+                futures.append((info_dict, status, pool.submit(self.error_report, info_dict, status)))
 
-        for sub_info, status, future in futures:
-            try:
-                submission_info, submission_status, submission_stats, feedback_uri = future.result()
-                reports.append((submission_info, submission_status, submission_stats, feedback_uri))
-            except PERMISSIBLE_EXCEPTIONS as exc:
-                self._logger.warning(
-                    f"Error reports raised exception: {exc}. Will be retried later."
+            for sub_info, status, future in futures:
+                try:
+                    submission_info, submission_status, submission_stats, feedback_uri = future.result()
+                    reports.append((submission_info, submission_status, submission_stats, feedback_uri))
+                except PERMISSIBLE_EXCEPTIONS as exc:
+                    self._logger.warning(
+                        f"Error reports raised exception: {exc}. Will be retried later."
+                    )
+                    continue
+                except Exception as exc:  # pylint: disable=W0703
+                    self._logger.exception("Error reports raised exception:")
+                    dump_processing_errors(
+                        fh.joinuri(self.processed_files_path, sub_info.submission_id),
+                        "error_report",
+                        [CriticalProcessingError.from_exception(exc)],
+                    )
+                    status.processing_failed = True
+                    failed_processing.append((sub_info, status))
+                    continue
+
+            if reports:
+                audit_manager.mark_finished(
+                    [
+                        (submission_info.submission_id, status.submission_result)  # type: ignore
+                        for submission_info, status, _stats, _feedback_uri in reports
+                    ],
+                    job_run_id=self.job_run_id,
                 )
-                continue
-            except Exception as exc:  # pylint: disable=W0703
-                self._logger.exception("Error reports raised exception:")
-                dump_processing_errors(
-                    fh.joinuri(self.processed_files_path, sub_info.submission_id),
-                    "error_report",
-                    [CriticalProcessingError.from_exception(exc)],
+                audit_manager.add_submission_statistics_records(
+                    [stats for _submission_info, _status, stats, _feedback_uri in reports if stats]
                 )
-                status.processing_failed = True
-                failed_processing.append((sub_info, status))
-                continue
 
-        if reports:
-            self._audit_tables.mark_finished(
-                [
-                    (submission_info.submission_id, status.submission_result)  # type: ignore
-                    for submission_info, status, _stats, _feedback_uri in reports
-                ],
-                job_run_id=self.job_run_id,
-            )
-            self._audit_tables.add_submission_statistics_records(
-                [stats for _submission_info, _status, stats, _feedback_uri in reports if stats]
-            )
-
-        if failed_processing:
-            self._audit_tables.mark_failed(
-                [submission_info.submission_id for submission_info, _ in failed_processing],
-                job_run_id=self.job_run_id,
-            )
+            if failed_processing:
+                audit_manager.mark_failed(
+                    [submission_info.submission_id for submission_info, _ in failed_processing],
+                    job_run_id=self.job_run_id,
+                )
 
         return reports
 
     def cluster_pipeline_run(
         self, max_workers: int = 7
-    ) -> Iterator[list[tuple[SubmissionInfo, SubmissionStatus, URI]]]:
+    ) -> list[tuple[SubmissionInfo, SubmissionStatus, URI]]:
         """Method for running the full DVE pipeline from start to finish."""
         submission_files = self._get_submission_files_for_run()
 
         # parse files to parquet order doesn't matter
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            with self._audit_tables:
-                audited, _ = self.audit_received_file_step(pool, submission_files)
-                # what should we do with files that fail auditing - likely to be an internal matter -
-                # no error report required?
-                transformed, failed_transformation = self.file_transformation_step(pool, audited)
-                passed_contract, _failed_contract = self.data_contract_step(pool, transformed)  # type: ignore
-                passed_br, failed_br, _failed_br_other_reason = self.business_rule_step(
-                    pool, passed_contract  # type: ignore
-                )
+            audited, _ = self.audit_received_file_step(pool, submission_files)
+            # what should we do with files that fail auditing - likely to be an internal matter -
+            # no error report required?
+            transformed, failed_transformation = self.file_transformation_step(pool, audited)
+            passed_contract, _failed_contract = self.data_contract_step(pool, transformed)  # type: ignore
+            passed_br, failed_br, _failed_br_other_reason = self.business_rule_step(
+                pool, passed_contract  # type: ignore
+            )
 
-                report_results = self.error_report_step(
-                    pool,
-                    [
-                        *passed_br,
-                        *failed_br,
-                    ],
-                    failed_transformation,
-                )
+            report_results = self.error_report_step(
+                pool,
+                [
+                    *passed_br,
+                    *failed_br,
+                ],
+                failed_transformation,
+            )
 
-        yield from report_results  # type: ignore
+        return report_results  # type: ignore
+
+        

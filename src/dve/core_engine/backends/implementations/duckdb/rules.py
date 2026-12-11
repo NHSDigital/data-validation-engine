@@ -113,11 +113,6 @@ class DuckDBStepImplementations(BaseStepImplementations[DuckDBPyRelation]):
                 _func,  # type: ignore
                 return_type=str(_return_type),  # type: ignore
             )
-        if _unregistered_functions:
-            _sql = "INSERT INTO dve_udfs (function_name) VALUES" + ",".join(
-                [f"('{f_name}',)" for f_name in _unregistered_functions]
-            )  # pylint: disable=line-too-long
-            connection.sql(_sql)
         return cls(connection=connection, **kwargs)
 
     def add(self, entities: DuckDBEntities, *, config: ColumnAddition) -> Messages:
@@ -606,3 +601,6 @@ class DuckDBStepImplementations(BaseStepImplementations[DuckDBPyRelation]):
             list(records), schema=(RECORD_INDEX_COLUMN_NAME,)
         )
         return self.connection.sql("select * from tracker")
+    
+    def cleanup(self):
+        self._connection.close()

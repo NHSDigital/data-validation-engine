@@ -169,16 +169,16 @@ class SparkAuditingManager(BaseAuditingManager[SparkAuditor, DataFrame]):
     def __init__(
         self,
         database: str,
-        pool: Optional[ExecutorType] = None,
+        run_in_background: bool = True,
         spark: Optional[SparkSession] = None,
         table_format: Optional[SparkTableFormat] = "delta",
     ):
         self._database = database
+        self._run_in_background = run_in_background
         self._spark = spark if spark else SparkSession.builder.getOrCreate()
         if not database_exists(self._spark, self._database):
             self._spark.sql(f"CREATE DATABASE {self._database}")
         self._table_format = table_format
-        self._pool = pool
         super().__init__(
             processing_status=SparkAuditor(
                 record_type=ProcessingStatusRecord,
@@ -208,7 +208,7 @@ class SparkAuditingManager(BaseAuditingManager[SparkAuditor, DataFrame]):
                 table_format=self._table_format,
                 spark=self._spark,
             ),
-            pool=self._pool,
+            run_in_background=self._run_in_background
         )
 
     def combine_auditor_information(

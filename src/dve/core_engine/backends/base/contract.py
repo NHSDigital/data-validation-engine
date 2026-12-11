@@ -457,3 +457,19 @@ class BaseDataContract(Generic[EntityType], ABC):
         following data contract application
         """
         raise NotImplementedError()
+    
+    @abstractmethod
+    def cleanup(self):
+        pass
+    
+    def __enter__(self):
+        return self
+    
+    def __exit__(self, exc_type, exc_value, traceback):
+        try:
+            if exc_type is not None:
+                self.logger.exception(
+                    "Exception occurred during data contract run"
+                )
+        finally:
+            self.cleanup()

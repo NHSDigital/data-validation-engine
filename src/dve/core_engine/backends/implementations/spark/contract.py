@@ -257,3 +257,6 @@ class SparkDataContract(BaseDataContract[DataFrame]):  # pylint: disable=W0223
             columns.append(column.alias(column_name))
 
         return dataframe.select(*columns)
+    
+    def cleanup(self):
+        pass
