@@ -123,6 +123,7 @@ class FoundryDDBPipeline(DDBDVEPipeline):
         self, submission_info: SubmissionInfo
     ) -> tuple[Optional[URI], Optional[URI], URI]:
         """Sequential single submission pipeline runner"""
+        
         with self._audit_tables:
             try:
                 sub_id: str = submission_info.submission_id
@@ -166,8 +167,8 @@ class FoundryDDBPipeline(DDBDVEPipeline):
                     [CriticalProcessingError.from_exception(err)],
                 )
                 self._audit_tables.mark_failed(submissions=[sub_id])
-            finally:
-                audit_files_uri = self.persist_audit_records(submission_info=submission_info)
+        
+        audit_files_uri = self.persist_audit_records(submission_info=submission_info)
         return (
             (
                 None

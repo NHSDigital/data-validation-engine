@@ -28,26 +28,19 @@ from .pipeline_helpers import (  # pylint: disable=unused-import
     movies_test_files
 )
 
-# @pytest.fixture(scope="function")
-# def prep_multithreading_test():
-#     sub_details: dict[str, tuple[DuckDBPyConnection, str, DDBAuditingManager]] = {}
-#     for idx in range(1, 10):
-#         db = f"dve_{uuid4().hex}"
-#         tmp_dir = tempfile.mkdtemp(prefix="ddb_foundry_testing")
-#         db_file = Path(tmp_dir, db + ".duckdb")
-#         conn = connect(database=db_file, read_only=False)
-#         ref_db_file = Path(tmp_dir, "movies_refdata.duckdb").as_posix()
-#         conn.sql(f"ATTACH '{ref_db_file}' AS movies_refdata")
-#         conn.read_parquet(
-#             get_test_file_path("movies/refdata/movies_sequels.parquet").as_posix()
-#         ).to_table("movies_refdata.sequels")
-#         sub_details[f"submission_{idx}"] = (conn, tmp_dir, DDBAuditingManager(None, None, conn))
+@pytest.fixture(scope="function")
+def prep_multithreading_test():
+    sub_details: dict[str, str] = {}
+    for idx in range(1, 10):
+        db = f"dve_{uuid4().hex}"
+        tmp_dir = tempfile.mkdtemp(prefix="ddb_foundry_testing")
+        db_file = Path(tmp_dir, db + ".duckdb")
+        
+        sub_details[f"submission_{idx}"] = db_file
     
-#     yield sub_details
-#     for con, db_dir, aud in sub_details.values():
-#        con.close()
-#        shutil.rmtree(db_dir)
-#        aud.__exit__(None, None, None)       
+    yield sub_details
+    for db_dir in sub_details.values():
+       shutil.rmtree(db_dir)    
 
 
 def test_foundry_runner_validation_fail(planet_test_files, temp_ddb_conn):
@@ -245,11 +238,17 @@ def test_foundry_runner_multithreaded(prep_multithreading_test):
         with ThreadPoolExecutor() as pool:
             futures: dict[Future, str] = {}
             for sub in sub_infos:
-                _, db_file, _ = sub_utils.get(sub)
-                target = FoundryDDBPipeline(processed_files_path=proc_dir,
+                db_file = sub_utils.get(sub)
+                dve_pipeline = FoundryDDBPipeline(processed_files_path=proc_dir,
                                             database_uri=db_file.as_uri(),
                                             rules_path=get_test_file_path("movies/movies_ddb.dischema.json").as_posix(),
-                                            submitted_files_path=sub_dir,).run_pipeline
+                                            submitted_files_path=sub_dir,)
+                target = dve_pipeline.run_pipeline
+                ref_db_file = Path(db_file.parent.parent, "movies_refdata.duckdb").as_posix()
+                dve_pipeline._connection.sql(f"ATTACH '{ref_db_file}' AS movies_refdata")
+                dve_pipeline._connection.read_parquet(
+            get_test_file_path("movies/refdata/movies_sequels.parquet").as_posix()
+        ).to_table("movies_refdata.sequels")
                 futures[pool.submit(target, (sub_infos.get(sub)))] = sub
             
             for future in as_completed(futures):
