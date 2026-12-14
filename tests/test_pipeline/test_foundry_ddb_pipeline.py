@@ -15,6 +15,7 @@ import polars as pl
 import pytest
 
 from dve.core_engine.backends.implementations.duckdb.auditing import DDBAuditingManager
+from dve.core_engine.backends.implementations.duckdb.duckdb_helpers import create_duckdb_connection
 from dve.core_engine.backends.implementations.duckdb.reference_data import DuckDBRefDataLoader
 from dve.core_engine.models import SubmissionInfo
 import dve.parser.file_handling as fh
@@ -30,6 +31,13 @@ from .pipeline_helpers import (  # pylint: disable=unused-import
 
 @pytest.fixture(scope="function")
 def prep_multithreading_test():
+    ref_data_dir = tempfile.mkdtemp(prefix="ddb_foundry_testing_refdata")
+    ref_db_file = Path(ref_data_dir, "movies_refdata.duckdb").as_posix()
+    connection = create_duckdb_connection(database_uri=ref_db_file)
+    connection.read_parquet(
+            get_test_file_path("movies/refdata/movies_sequels.parquet").as_posix()
+        ).to_table("sequels")
+    connection.close()
     sub_details: dict[str, str] = {}
     for idx in range(1, 10):
         db = f"dve_{uuid4().hex}"
@@ -38,9 +46,9 @@ def prep_multithreading_test():
         
         sub_details[f"submission_{idx}"] = db_file
     
-    yield sub_details
+    yield sub_details, ref_db_file
     for db_dir in sub_details.values():
-       shutil.rmtree(db_dir)    
+       shutil.rmtree(db_dir.parent)    
 
 
 def test_foundry_runner_validation_fail(planet_test_files, temp_ddb_conn):
@@ -221,7 +229,7 @@ def test_foundry_runner_error_at_bi_rules(movies_test_files, temp_ddb_conn):
 
 def test_foundry_runner_multithreaded(prep_multithreading_test):
     # get test files in submitted_files location - movies
-    sub_utils = prep_multithreading_test
+    sub_utils, ref_db_file = prep_multithreading_test
     sub_infos: dict[str, SubmissionInfo] = {}
     with tempfile.TemporaryDirectory(prefix="ddb_mt_sub") as sub_dir, tempfile.TemporaryDirectory(prefix="ddb_mt_process") as proc_dir:
         # get test files in submitted_files location
@@ -244,11 +252,8 @@ def test_foundry_runner_multithreaded(prep_multithreading_test):
                                             rules_path=get_test_file_path("movies/movies_ddb.dischema.json").as_posix(),
                                             submitted_files_path=sub_dir,)
                 target = dve_pipeline.run_pipeline
-                ref_db_file = Path(db_file.parent.parent, "movies_refdata.duckdb").as_posix()
-                dve_pipeline._connection.sql(f"ATTACH '{ref_db_file}' AS movies_refdata")
-                dve_pipeline._connection.read_parquet(
-            get_test_file_path("movies/refdata/movies_sequels.parquet").as_posix()
-        ).to_table("movies_refdata.sequels")
+                dve_pipeline._connection.sql(f"ATTACH '{ref_db_file}' AS movies_refdata (READ_ONLY)")
+
                 futures[pool.submit(target, (sub_infos.get(sub)))] = sub
             
             for future in as_completed(futures):

@@ -15,6 +15,7 @@ from uuid import uuid4
 from behave import given, then, when  # type: ignore
 from behave.model import Row, Table
 from behave.runner import Context  # type: ignore
+from dve.core_engine.backends.implementations.duckdb.duckdb_helpers import create_duckdb_connection
 from dve.core_engine.backends.implementations.duckdb.reference_data import DuckDBRefDataLoader
 from dve.core_engine.models import SubmissionInfo
 from dve.core_engine.type_hints import URI
@@ -304,7 +305,9 @@ def create_refdata_tables(context: Context, database: str):
              .write.saveAsTable(f"{database}.{tbl}"))
             
     if isinstance(pipeline, DDBDVEPipeline):
-        ref_db_file = Path(ctxt.get_processing_location(context), f"{database}.duckdb").as_posix()
-        pipeline._connection.sql(f"ATTACH '{ref_db_file}' AS {database}")
+        ref_db_file = Path(ctxt.get_processing_location(context), f"{database.strip('\"')}.duckdb").as_uri()
+        connection = create_duckdb_connection(database_uri=ref_db_file)
         for tbl, source in refdata_tables.items():
-            pipeline._connection.read_parquet(source).to_table(f"{database}.{tbl}")
+            connection.read_parquet(source).to_table(f"{tbl}")
+        connection.close()
+        pipeline._connection.sql(f"ATTACH '{ref_db_file}' AS {database.strip('\"')} (READ_ONLY)")
