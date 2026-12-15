@@ -1,7 +1,10 @@
 # pylint: disable=no-member
 """A reference data loader for Spark."""
 
+from typing import Any
+
 from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql.types import DateType, StringType, StructField, StructType, TimestampType
 
 from dve.core_engine.backends.base.reference_data import (
     BaseRefDataLoader,
@@ -36,3 +39,22 @@ class SparkRefDataLoader(BaseRefDataLoader[DataFrame]):
     def load_parquet_file(self, uri: str) -> DataFrame:
         """Load a parquet file into a spark dataframe"""
         return self.spark.read.parquet(uri)
+
+    def add_submission_info_to_reference_data(self, submission_info: dict[str, Any]) -> DataFrame:
+        """Load submission info into a reference data entity"""
+        schema_lookup = {
+            "datetime_received": TimestampType(),
+            "date_updated": DateType(),
+            "time_updated": TimestampType(),
+        }
+        df = self.spark.createDataFrame(
+            [submission_info], # type: ignore
+            schema=StructType(
+                [
+                    StructField(fld, schema_lookup.get(fld, StringType()))
+                    for fld in submission_info.keys()
+                ]
+            ),
+        )
+        self.entity_cache["dve_submission_info"] = df
+        return df

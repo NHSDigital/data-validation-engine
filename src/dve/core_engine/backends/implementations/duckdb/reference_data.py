@@ -1,5 +1,8 @@
 """A reference data loader for duckdb."""
 
+from typing import Any
+
+import polars as pl
 from duckdb import DuckDBPyConnection, DuckDBPyRelation
 from pyarrow import ipc  # type: ignore
 
@@ -44,3 +47,20 @@ class DuckDBRefDataLoader(BaseRefDataLoader[DuckDBPyRelation]):
     def load_arrow_file(self, uri: str) -> DuckDBPyRelation:
         """Load an arrow ipc file into a duckdb relation"""
         return self.connection.from_arrow(ipc.open_stream(uri).read_all())  # type: ignore
+
+    def add_submission_info_to_reference_data(
+        self, submission_info: dict[str, Any]
+    ) -> DuckDBPyRelation:
+        """Load submission info into a reference data entity"""
+        schema_lookup = {
+            "datetime_received": pl.Datetime,
+            "date_updated": pl.Date,
+            "time_updated": pl.Datetime,
+        }
+        df = pl.DataFrame( # pylint: disable=W0612
+            data=submission_info,
+            schema={fld: schema_lookup.get(fld, pl.Utf8) for fld in submission_info.keys()},
+        )
+        rel = self.connection.sql("select * from df")
+        self.entity_cache["dve_submission_info"] = rel
+        return rel

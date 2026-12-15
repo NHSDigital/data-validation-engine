@@ -634,12 +634,7 @@ class BaseDVEPipeline:
                     step_implementations.read_parquet(parquet_uri)  # type: ignore
                 )
 
-            sub_info_entity = self._audit_tables._submission_info.conv_to_entity(  # pylint: disable=protected-access
-                [submission_info]
-            )
-            reference_data.entity_cache["dve_submission_info"] = (
-                sub_info_entity  # will this still work?
-            )
+            reference_data.add_submission_info_to_reference_data(submission_info.model_dump())
 
             entity_manager = EntityManager(
                 entities=entities,

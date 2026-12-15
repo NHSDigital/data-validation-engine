@@ -60,7 +60,7 @@ class DDBDVEPipeline(BaseDVEPipeline):
         self, reference_data_config: dict[str, ReferenceConfig]
     ) -> tuple[DuckDBStepImplementations, DuckDBRefDataLoader]:
         with self._br_lock:
-            _conn = create_duckdb_connection(database_uri=self._database_uri, read_only=False)
+            _conn = self._connection.cursor()
             return (
                 DuckDBStepImplementations.register_udfs(connection=_conn, logger=self._logger),
                 DuckDBRefDataLoader(
