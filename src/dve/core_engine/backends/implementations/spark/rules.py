@@ -533,4 +533,5 @@ class SparkStepImplementations(BaseStepImplementations[DataFrame]):  # pylint: d
             self.spark_session.sql(f"DROP TABLE IF EXISTS {_tbl}")
 
     def cleanup(self):
+        """No-op as no cleaning required here"""
         pass

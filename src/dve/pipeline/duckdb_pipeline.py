@@ -70,17 +70,6 @@ class DDBDVEPipeline(BaseDVEPipeline):
                 ),
             )
 
-    def init_reference_data_loader(
-        self, reference_data_config: dict[str, ReferenceConfig], **kwargs
-    ) -> DuckDBRefDataLoader:
-        """Create Refdata Loader instance required for step implementations if
-        reference data required"""
-        return DuckDBRefDataLoader(
-            reference_data_config=reference_data_config,
-            dataset_config_uri=fh.get_parent(self._rules_path),  # type: ignore
-            **kwargs
-        )
-
     # pylint: disable=arguments-differ
     def write_file_to_parquet(  # type: ignore
         self, submission_file_uri: URI, submission_info: SubmissionInfo, output: URI
