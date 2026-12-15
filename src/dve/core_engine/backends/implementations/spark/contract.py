@@ -260,4 +260,4 @@ class SparkDataContract(BaseDataContract[DataFrame]):  # pylint: disable=W0223
 
     def cleanup(self):
         """No-op as no cleanup required here"""
-        pass
+        pass  # pylint: disable=W0107

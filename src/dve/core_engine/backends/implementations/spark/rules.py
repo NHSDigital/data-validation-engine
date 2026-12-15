@@ -534,4 +534,4 @@ class SparkStepImplementations(BaseStepImplementations[DataFrame]):  # pylint: d
 
     def cleanup(self):
         """No-op as no cleaning required here"""
-        pass
+        pass  # pylint: disable=W0107
