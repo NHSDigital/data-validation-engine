@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 
 import duckdb.typing as ddbtyp
 import numpy as np
-from duckdb import connect, DuckDBPyConnection, DuckDBPyRelation, StarExpression
+from duckdb import DuckDBPyConnection, DuckDBPyRelation, StarExpression, connect
 from duckdb.typing import DuckDBPyType
 from pandas import DataFrame
 from pydantic import BaseModel
@@ -346,7 +346,9 @@ def get_all_registered_udfs(connection: DuckDBPyConnection) -> set[str]:
     """Function to supply the names of a registered functions stored in the supplied
     duckdb connection. Creates the temp table used to store registered functions (if not exists).
     """
-    return {rw[0] for rw in connection.sql("SELECT function_name from duckdb_functions()").fetchall()}
+    return {
+        rw[0] for rw in connection.sql("SELECT function_name from duckdb_functions()").fetchall()
+    }
 
 
 def duckdb_rel_to_dictionaries(
@@ -504,10 +506,7 @@ def get_duckdb_cast_statement_from_annotation(
                 return _cast_as_ddb_type(stmt, type_) if parent_element else stmt
     raise ValueError(f"No equivalent DuckDB type for {type_annotation!r}")
 
-def create_duckdb_connection(database_uri: Optional[URI] = None, read_only:bool = False, **config):
+
+def create_duckdb_connection(database_uri: Optional[URI] = None, read_only: bool = False, **config):
     """Create a duckdb connection"""
-    return connect(
-        database=database_uri or ":memory:",
-        read_only=read_only,
-        config=config
-    )
+    return connect(database=database_uri or ":memory:", read_only=read_only, config=config)

@@ -69,6 +69,7 @@ TempTableName = str
 """temp tables to cache intermediate results"""
 
 
+# pylint: disable=R0904
 @duckdb_get_entity_count
 @duckdb_record_index
 @duckdb_write_parquet
@@ -601,6 +602,7 @@ class DuckDBStepImplementations(BaseStepImplementations[DuckDBPyRelation]):
             list(records), schema=(RECORD_INDEX_COLUMN_NAME,)
         )
         return self.connection.sql("select * from tracker")
-    
+
     def cleanup(self):
+        """Method to define any clean up actions which should be run following business rules run"""
         self._connection.close()

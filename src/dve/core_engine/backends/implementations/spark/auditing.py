@@ -26,7 +26,6 @@ from dve.core_engine.models import (
     SubmissionStatisticsRecord,
     TransferRecord,
 )
-from dve.core_engine.type_hints import ExecutorType
 
 SparkTableFormat = Literal["delta", "parquet"]
 
@@ -208,7 +207,7 @@ class SparkAuditingManager(BaseAuditingManager[SparkAuditor, DataFrame]):
                 table_format=self._table_format,
                 spark=self._spark,
             ),
-            run_in_background=self._run_in_background
+            run_in_background=self._run_in_background,
         )
 
     def combine_auditor_information(

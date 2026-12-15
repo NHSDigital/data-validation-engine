@@ -25,7 +25,7 @@ from dve.core_engine.models import (
     SubmissionStatisticsRecord,
     TransferRecord,
 )
-from dve.core_engine.type_hints import URI, ExecutorType
+from dve.core_engine.type_hints import URI
 
 
 class DDBAuditor(BaseAuditor[DuckDBPyRelation]):
@@ -165,17 +165,17 @@ class DDBAuditingManager(BaseAuditingManager[DDBAuditor, DuckDBPyRelation]):
 
     def __init__(
         self,
-        database_uri: URI,
+        database_uri: Optional[URI] = None,
         run_in_background: bool = True,
         connection: Optional[DuckDBPyRelation] = None,
     ):
-        self._database_uri = database_uri
+        self._database_uri = database_uri or ":memory:"
         self._run_in_background = run_in_background
         self._connection = (
             connection
             if connection
             else connect(
-                database=database_uri,
+                database=self._database_uri,
                 config={
                     "access_mode": "READ_WRITE",
                     "default_null_order": "NULLS_LAST",
@@ -208,7 +208,7 @@ class DDBAuditingManager(BaseAuditingManager[DDBAuditor, DuckDBPyRelation]):
                 name="transfers",
                 connection=self._connection,  # type: ignore
             ),
-            run_in_background=self._run_in_background
+            run_in_background=self._run_in_background,
         )
 
     def combine_auditor_information(

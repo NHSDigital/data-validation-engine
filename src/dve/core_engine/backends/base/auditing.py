@@ -2,16 +2,14 @@
 """Base auditing objects and managers for use of DVE services"""
 
 import logging
-import multiprocessing
 import operator
 import threading
-import time
+import warnings
 from abc import abstractmethod
 from collections.abc import Callable, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from multiprocessing import Queue as ProcessQueue
 from queue import Queue as ThreadQueue
 from types import TracebackType
 from typing import Any, ClassVar, Generic, Optional, TypeVar, Union
@@ -27,13 +25,7 @@ from dve.core_engine.models import (
     SubmissionStatisticsRecord,
     TransferRecord,
 )
-from dve.core_engine.type_hints import (
-    BinaryComparator,
-    ExecutorType,
-    ProcessingStatus,
-    QueueType,
-    SubmissionResult,
-)
+from dve.core_engine.type_hints import BinaryComparator, ProcessingStatus, SubmissionResult
 from dve.pipeline.utils import SubmissionStatus
 
 AuditReturnType = TypeVar("AuditReturnType")  # pylint: disable=invalid-name
@@ -157,6 +149,7 @@ AuditorType = TypeVar("AuditorType", bound=BaseAuditor)  # pylint: disable=C0103
 SubmissionMetadata = TypeVar("SubmissionMetadata", bound=SubmissionInfo)
 
 
+# pylint: disable=R0902
 class BaseAuditingManager(
     Generic[AuditorType, AuditReturnType]
 ):  # pylint: disable=too-many-public-methods
@@ -183,6 +176,7 @@ class BaseAuditingManager(
         self._pool_result: Optional[Future] = None
         self._queue: Optional[ThreadQueue] = None
         self._processing_lock: Optional[threading.Lock] = None
+        self._within_context: bool = False
 
     @abstractmethod
     def combine_auditor_information(
@@ -206,6 +200,11 @@ class BaseAuditingManager(
                 audit_object=self._processing_status,
                 records=[dict(rec) for rec in processing_records],
             )
+        if self._run_in_background:
+            warnings.warn(
+                "Managing audit updates on background thread requires AuditManager "
+                + "to be used as a context manager. Audit update will run syncronously."
+            )
         return self._processing_status.add_records(
             records=[dict(rec) for rec in processing_records]
         )
@@ -218,6 +217,11 @@ class BaseAuditingManager(
                 audit_object=self._submission_statistics,
                 records=[dict(rec) for rec in sub_stats],
             )
+        if self._run_in_background:
+            warnings.warn(
+                "Managing audit updates on background thread requires AuditManager "
+                + "to be used as a context manager. Audit update will run syncronously."
+            )
         return self._submission_statistics.add_records(records=[dict(rec) for rec in sub_stats])
 
     @validate_call
@@ -226,6 +230,11 @@ class BaseAuditingManager(
         if self._pool:
             return self._submit(
                 audit_object=self._transfers, records=[dict(rec) for rec in transfer_records]
+            )
+        if self._run_in_background:
+            warnings.warn(
+                "Managing audit updates on background thread requires AuditManager "
+                + "to be used as a context manager. Audit update will run syncronously."
             )
         return self._transfers.add_records(records=[dict(rec) for rec in transfer_records])
 
@@ -259,20 +268,26 @@ class BaseAuditingManager(
                 sub_info_rec = {**dict(sub_info), **ts_info}
                 submission_info_recs.append(sub_info_rec)
 
+        if self._run_in_background and not self._pool:
+            warnings.warn(
+                "Managing audit updates on background thread requires AuditManager "
+                + "to be used as a context manager. Audit update will run syncronously."
+            )
         if self._pool:
             self._submit(audit_object=self._processing_status, records=processing_status_recs)
             self._submit(audit_object=self._submission_info, records=submission_info_recs)
         else:
             self._processing_status.add_records(records=processing_status_recs)
             self._submission_info.add_records(records=submission_info_recs)
+
         return submissions
 
     def _submit(self, **kwargs):
-        self._queue.put(kwargs)
+        self._queue.put(kwargs)  # type: ignore
 
     def _process_queue(self):
         while True:
-            item = self._queue.get()
+            item = self._queue.get()  # type: ignore
             if item is None:
                 break
             try:
@@ -287,10 +302,10 @@ class BaseAuditingManager(
         """Check if the audit manager is currently writing data to auditors"""
         if self._pool is None:
             return False
-        
-        locked = self._processing_lock.locked()
 
-        return not self._queue.empty() or locked
+        locked = self._processing_lock.locked()  # type: ignore
+
+        return not self._queue.empty() or locked  # type: ignore
 
     def mark_transform(self, submission_ids: list[str], **kwargs):
         """Update submission processing_status to file_transformation."""
@@ -520,6 +535,7 @@ class BaseAuditingManager(
 
     def __enter__(self):
         """Use audit table as context manager"""
+        self._within_context = True
         if self._run_in_background:
             self._pool = ThreadPoolExecutor()
             self._queue = ThreadQueue()
@@ -534,12 +550,13 @@ class BaseAuditingManager(
         traceback: Optional[TracebackType],
     ) -> None:
         """Use audit table as context manager"""
+        self._within_context = False
         if self._pool:
-            self._queue.join()
-            self._queue.put(None)
-            self._pool_result.result()
+            self._queue.join()  # type: ignore
+            self._queue.put(None)  # type: ignore
+            self._pool_result.result()  # type: ignore
             self._pool.shutdown()
-        
+
         self._pool = None
         self._queue = None
         self._processing_lock = None

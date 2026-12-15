@@ -1,18 +1,18 @@
 """DuckDB implementation for `Pipeline` object."""
 
-from concurrent.futures import ThreadPoolExecutor
 import logging
 from typing import Optional
 
 from duckdb import DuckDBPyConnection, DuckDBPyRelation
 
-from dve.core_engine.backends.base.contract import BaseDataContract
-from dve.core_engine.backends.base.rules import BaseStepImplementations
 import dve.parser.file_handling as fh
 from dve.core_engine.backends.base.reference_data import ReferenceConfig
 from dve.core_engine.backends.implementations.duckdb.auditing import DDBAuditingManager
 from dve.core_engine.backends.implementations.duckdb.contract import DuckDBDataContract
-from dve.core_engine.backends.implementations.duckdb.duckdb_helpers import create_duckdb_connection, duckdb_get_entity_count
+from dve.core_engine.backends.implementations.duckdb.duckdb_helpers import (
+    create_duckdb_connection,
+    duckdb_get_entity_count,
+)
 from dve.core_engine.backends.implementations.duckdb.reference_data import DuckDBRefDataLoader
 from dve.core_engine.backends.implementations.duckdb.rules import DuckDBStepImplementations
 from dve.core_engine.models import SubmissionInfo
@@ -31,57 +31,50 @@ class DDBDVEPipeline(BaseDVEPipeline):
     def __init__(
         self,
         processed_files_path: URI,
-        rules_path: Optional[URI],
+        rules_path: URI,
         submitted_files_path: Optional[URI],
         database_uri: Optional[URI] = None,
         job_run_id: Optional[int] = None,
         logger: Optional[logging.Logger] = None,
     ):
         self._database_uri = database_uri
-        self._connection = create_duckdb_connection(
-            database_uri=database_uri,
-            read_only=False
+        self._connection: DuckDBPyConnection = create_duckdb_connection(
+            database_uri=database_uri, read_only=False
         )
         super().__init__(
             processed_files_path,
             rules_path,
             DDBAuditingManager(
-                database_uri=self._database_uri,
-                run_in_background=True,
-                connection=self._connection  
+                database_uri=self._database_uri, run_in_background=True, connection=self._connection
             ),
             submitted_files_path,
             job_run_id,
             logger,
         )
-    
+
     def get_data_contract(self) -> DuckDBDataContract:
-        _conn = create_duckdb_connection(
-            database_uri=self._database_uri,
-            read_only=False
-        )
-        return DuckDBDataContract(connection=_conn,
-                                  logger=self._logger)
-    
-    
+        _conn = create_duckdb_connection(database_uri=self._database_uri, read_only=False)
+        return DuckDBDataContract(connection=_conn, logger=self._logger)
+
     def get_step_implementations_and_ref_data(
-        self,
-        reference_data_config: dict[str, ReferenceConfig]
-        ) -> tuple[DuckDBStepImplementations, DuckDBRefDataLoader]:
+        self, reference_data_config: dict[str, ReferenceConfig]
+    ) -> tuple[DuckDBStepImplementations, DuckDBRefDataLoader]:
         with self._br_lock:
-            _conn = create_duckdb_connection(
-            database_uri=self._database_uri,
-            read_only=False)
-            return (DuckDBStepImplementations.register_udfs(connection=_conn,
-                                                           logger=self._logger),
-                   DuckDBRefDataLoader(connection=_conn,
-                                       reference_data_config=reference_data_config,
-                                       dataset_config_uri=fh.get_parent(self._rules_path)))
-    
-    
+            _conn = create_duckdb_connection(database_uri=self._database_uri, read_only=False)
+            return (
+                DuckDBStepImplementations.register_udfs(connection=_conn, logger=self._logger),
+                DuckDBRefDataLoader(
+                    connection=_conn,
+                    reference_data_config=reference_data_config,
+                    dataset_config_uri=fh.get_parent(self._rules_path),
+                ),
+            )
+
     def init_reference_data_loader(
         self, reference_data_config: dict[str, ReferenceConfig], **kwargs
     ) -> DuckDBRefDataLoader:
+        """Create Refdata Loader instance required for step implementations if
+        reference data required"""
         return DuckDBRefDataLoader(
             reference_data_config=reference_data_config,
             dataset_config_uri=fh.get_parent(self._rules_path),  # type: ignore

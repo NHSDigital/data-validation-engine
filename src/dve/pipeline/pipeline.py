@@ -1,12 +1,12 @@
 # pylint: disable=protected-access,too-many-instance-attributes,too-many-arguments,line-too-long,too-many-lines
 """Generic Pipeline object to define how DVE should be interacted with."""
 
-from abc import abstractmethod
 import json
 import logging
 import re
+from abc import abstractmethod
 from collections import defaultdict
-from collections.abc import Generator, Iterable, Iterator
+from collections.abc import Generator, Iterable
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from itertools import starmap
 from threading import Lock
@@ -65,7 +65,7 @@ class BaseDVEPipeline:
     def __init__(
         self,
         processed_files_path: URI,
-        rules_path: Optional[URI],
+        rules_path: URI,
         audit_tables: BaseAuditingManager,
         submitted_files_path: Optional[URI],
         job_run_id: Optional[int] = None,
@@ -108,13 +108,14 @@ class BaseDVEPipeline:
 
     @abstractmethod
     def get_data_contract(self) -> BaseDataContract:
-        pass
-    
+        """Method to generate data contract instance for processing"""
+        raise NotImplementedError()
+
     def get_step_implementations_and_ref_data(
-        self, 
-        reference_data_config: dict[str, ReferenceConfig]
-        ) -> tuple[BaseStepImplementations, BaseRefDataLoader]:
-        raise NotImplementedError
+        self, reference_data_config: dict[str, ReferenceConfig]
+    ) -> tuple[BaseStepImplementations, BaseRefDataLoader]:
+        """Method to generate step implementations instance for processing"""
+        raise NotImplementedError()
 
     @staticmethod
     def get_entity_count(entity: EntityType) -> int:
@@ -258,12 +259,14 @@ class BaseDVEPipeline:
         """Set files as being received and mark them for file transformation"""
         self._logger.info("Starting audit received file service")
         audit_received_futures: list[tuple[str, FileURI, Future]] = []
-        
+
         with self._audit_tables as audit_manager:
             for submission_file in submitted_files:
                 data_uri, metadata_uri = submission_file
                 submission_id = uuid4().hex
-                future = pool.submit(self.audit_received_file, submission_id, data_uri, metadata_uri)
+                future = pool.submit(
+                    self.audit_received_file, submission_id, data_uri, metadata_uri
+                )
                 audit_received_futures.append((submission_id, data_uri, future))
 
             success: list[SubmissionInfo] = []
@@ -360,7 +363,7 @@ class BaseDVEPipeline:
         """Step to transform files from their original format into parquet files"""
         self._logger.info("Starting file transformation service")
         file_transform_futures: list[tuple[SubmissionInfo, Future]] = []
-        
+
         with self._audit_tables as audit_manager:
             for submission_info in submissions_to_process:
                 # add audit entry
@@ -400,7 +403,8 @@ class BaseDVEPipeline:
 
                 if len(success) > 0:
                     audit_manager.mark_data_contract(
-                        list(starmap(lambda x, _: x.submission_id, success)), job_run_id=self.job_run_id
+                        list(starmap(lambda x, _: x.submission_id, success)),
+                        job_run_id=self.job_run_id,
                     )
 
                 if len(failed) > 0:
@@ -419,7 +423,8 @@ class BaseDVEPipeline:
 
                 if len(failed_processing) > 0:
                     audit_manager.mark_failed(
-                        [si.submission_id for si, _ in failed_processing], job_run_id=self.job_run_id
+                        [si.submission_id for si, _ in failed_processing],
+                        job_run_id=self.job_run_id,
                     )
 
         return success, failed
@@ -447,10 +452,9 @@ class BaseDVEPipeline:
         fh.create_directory(write_to)  # simply for local file systems
 
         _, config, model_config = load_config(submission_info.dataset_id, self.rules_path)
-        
-        
+
         with self.get_data_contract() as data_contract:
-        
+
             entities: Entities = EntityManager(entities={})
             entity_locations = {}
 
@@ -474,7 +478,9 @@ class BaseDVEPipeline:
             if fh.get_resource_exists(feedback_errors_uri):
                 messages = load_feedback_messages(feedback_errors_uri)
 
-                validation_failed = any(not user_message.is_informational for user_message in messages)
+                validation_failed = any(
+                    not user_message.is_informational for user_message in messages
+                )
 
             if validation_failed:
                 submission_status.validation_failed = True
@@ -603,17 +609,19 @@ class BaseDVEPipeline:
 
         if not self.processed_files_path:
             raise AttributeError("processed files path has not been provided.")
-        
+
         _, config, model_config = load_config(submission_info.dataset_id, self.rules_path)
         ref_data_config = config.get_reference_data_config()
-        
-        step_implementations, reference_data = self.get_step_implementations_and_ref_data(ref_data_config)
+
+        step_implementations, reference_data = self.get_step_implementations_and_ref_data(
+            ref_data_config
+        )
 
         with step_implementations:
             working_directory: URI = fh.joinuri(
                 self._processed_files_path, submission_info.submission_id
             )
-            
+
             rules = config.get_rule_metadata()
             entities = {}
             contract = fh.joinuri(
@@ -626,12 +634,12 @@ class BaseDVEPipeline:
                     step_implementations.read_parquet(parquet_uri)  # type: ignore
                 )
 
-            sub_info_entity = (
-                self._audit_tables._submission_info.conv_to_entity(  # pylint: disable=protected-access
-                    [submission_info]
-                )
+            sub_info_entity = self._audit_tables._submission_info.conv_to_entity(  # pylint: disable=protected-access
+                [submission_info]
             )
-            reference_data.entity_cache["dve_submission_info"] = sub_info_entity # will this still work?
+            reference_data.entity_cache["dve_submission_info"] = (
+                sub_info_entity  # will this still work?
+            )
 
             entity_manager = EntityManager(
                 entities=entities,
@@ -741,7 +749,9 @@ class BaseDVEPipeline:
                     unchanged_entities.append(entity_name)
 
             for entity_name in unchanged_entities:
-                self._logger.info(f"Moving {entity_name} from temp_business_rules to business_rules")
+                self._logger.info(
+                    f"Moving {entity_name} from temp_business_rules to business_rules"
+                )
                 final_projection = fh.move_resource(
                     source_uri=fh.joinuri(
                         self.processed_files_path,
@@ -808,7 +818,7 @@ class BaseDVEPipeline:
         """Step to apply business rules (Step impl) to a typed parquet file"""
         self._logger.info("Starting business rules service")
         future_files: list[tuple[SubmissionInfo, SubmissionStatus, Future]] = []
-        
+
         with self._audit_tables as audit_manager:
             for submission_info, submission_status in files:
                 submission_status = (
@@ -1070,12 +1080,18 @@ class BaseDVEPipeline:
 
             for info_dict, status in failed_file_transformation:
                 status.number_of_records = 0
-                futures.append((info_dict, status, pool.submit(self.error_report, info_dict, status)))
+                futures.append(
+                    (info_dict, status, pool.submit(self.error_report, info_dict, status))
+                )
 
             for sub_info, status, future in futures:
                 try:
-                    submission_info, submission_status, submission_stats, feedback_uri = future.result()
-                    reports.append((submission_info, submission_status, submission_stats, feedback_uri))
+                    submission_info, submission_status, submission_stats, feedback_uri = (
+                        future.result()
+                    )
+                    reports.append(
+                        (submission_info, submission_status, submission_stats, feedback_uri)
+                    )
                 except PERMISSIBLE_EXCEPTIONS as exc:
                     self._logger.warning(
                         f"Error reports raised exception: {exc}. Will be retried later."
@@ -1139,5 +1155,3 @@ class BaseDVEPipeline:
             )
 
         return report_results  # type: ignore
-
-        
