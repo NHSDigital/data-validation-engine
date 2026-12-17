@@ -4,7 +4,13 @@ from collections.abc import Iterable
 from typing import Any, Optional, Union
 
 import polars as pl
-from duckdb import ColumnExpression, DuckDBPyConnection, DuckDBPyRelation, StarExpression, connect
+from duckdb import (
+    ColumnExpression,
+    DuckDBPyConnection,
+    DuckDBPyRelation,
+    StarExpression,
+    connect,
+)
 from polars.datatypes.classes import DataTypeClass as PolarsType
 
 from dve.core_engine.backends.base.auditing import (
@@ -20,6 +26,7 @@ from dve.core_engine.backends.implementations.duckdb.duckdb_helpers import (
 from dve.core_engine.backends.utilities import get_polars_type_from_annotation
 from dve.core_engine.models import (
     AuditRecord,
+    EntityStatisticRecord,
     ProcessingStatusRecord,
     SubmissionInfo,
     SubmissionStatisticsRecord,
@@ -201,6 +208,12 @@ class DDBAuditingManager(BaseAuditingManager[DDBAuditor, DuckDBPyRelation]):
                 record_type=SubmissionStatisticsRecord,
                 database_uri=self._database_uri,
                 name="submission_statistics",
+                connection=self._connection,  # type: ignore
+            ),
+            entity_statistics=DDBAuditor(
+                record_type=EntityStatisticRecord,
+                database_uri=self._database_uri,
+                name="entity_statistics",
                 connection=self._connection,  # type: ignore
             ),
             transfers=DDBAuditor(

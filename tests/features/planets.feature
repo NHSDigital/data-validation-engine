@@ -33,9 +33,11 @@ Feature: Pipeline tests using the planets dataset
         And The entity "planets" contains an entry for "Neptune" in column "planet"
         And The statistics entry for the submission shows the following information
             | parameter                | value |
-            | record_count             | 9     |
             | number_record_rejections | 18    |
             | number_warnings          | 0     |
+        And the entity statistics match the following information
+            | entity_name | number_of_submitted_records | number_of_records_projected |
+            | planets     | 9                           | 1                           |
 
     Scenario: Handle a file with no extension provided (spark)
         Given I submit the planets file planets_no_extension for processing
@@ -87,9 +89,11 @@ Feature: Pipeline tests using the planets dataset
         And The entity "planets" contains an entry for "Neptune" in column "planet"
         And The statistics entry for the submission shows the following information
             | parameter                | value |
-            | record_count             | 9     |
             | number_record_rejections | 18    |
             | number_warnings          | 0     |
+        And the entity statistics match the following information
+            | entity_name | number_of_submitted_records | number_of_records_projected |
+            | planets     | 9                           | 1                           |
 
     Scenario: Handle a file with malformed header provided (duckdb)
         Given I submit the planets file malformed_planets.csv for processing
@@ -108,6 +112,5 @@ Feature: Pipeline tests using the planets dataset
         Then An error report is produced
         And The statistics entry for the submission shows the following information
             | parameter                | value |
-            | record_count             | 1     |
             | number_record_rejections | 2     |
             | number_warnings          | 0     |

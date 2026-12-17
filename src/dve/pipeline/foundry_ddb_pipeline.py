@@ -53,6 +53,12 @@ class FoundryDDBPipeline(DDBDVEPipeline):
             ),
             fh.joinuri(write_to, "submission_statistics.parquet"),
         )
+        self.write_parquet(   # type: ignore # pylint: disable=E1101
+            self._audit_tables._entity_statistics.get_relation().filter(  # pylint:disable=W0212
+                f"submission_id = '{submission_info.submission_id}'"
+            ),
+            fh.joinuri(write_to, "entity_statistics.parquet")
+        )
         return write_to
 
     def file_transformation(
@@ -154,7 +160,7 @@ class FoundryDDBPipeline(DDBDVEPipeline):
                     self._audit_tables.add_submission_statistics_records(sub_stats=[sub_stats])
             else:
                 self._audit_tables.mark_failed(submissions=[sub_id])
-
+            self._audit_tables.add_entity_statistic_records(list(self.entity_stats.values()))
         except Exception as err:  # pylint: disable=W0718
             self._logger.exception(
                 f"During processing of submission_id: {sub_id}, this exception was raised:"

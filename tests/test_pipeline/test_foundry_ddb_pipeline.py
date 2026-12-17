@@ -71,7 +71,7 @@ def test_foundry_runner_validation_fail(planet_test_files, temp_ddb_conn):
         output_loc, report_uri, audit_files = dve_pipeline.run_pipeline(sub_info)
         assert fh.get_resource_exists(report_uri)
         assert not output_loc
-        assert len(list(fh.iter_prefix(audit_files))) == 3
+        assert len(list(fh.iter_prefix(audit_files))) == 4
         
 
 def test_foundry_runner_validation_success(movies_test_files, temp_ddb_conn):
@@ -103,7 +103,7 @@ def test_foundry_runner_validation_success(movies_test_files, temp_ddb_conn):
         output_loc, report_uri, audit_files = dve_pipeline.run_pipeline(sub_info)
         assert fh.get_resource_exists(report_uri)
         assert len(list(fh.iter_prefix(output_loc))) == 1
-        assert len(list(fh.iter_prefix(audit_files))) == 3
+        assert len(list(fh.iter_prefix(audit_files))) == 4
 
 def test_foundry_runner_error(planet_test_files, temp_ddb_conn):
     # using spark reader config - should error in file transformation - check gracefully handled
@@ -163,7 +163,7 @@ def test_foundry_runner_error(planet_test_files, temp_ddb_conn):
         )
         assert actual_error_df.equals(expected_error_df)
 
-        assert len(list(fh.iter_prefix(audit_files))) == 2
+        assert len(list(fh.iter_prefix(audit_files))) == 3
 
 
 def test_foundry_runner_with_submitted_files_path(movies_test_files, temp_ddb_conn):
@@ -198,7 +198,7 @@ def test_foundry_runner_with_submitted_files_path(movies_test_files, temp_ddb_co
         assert Path(processing_folder, sub_id, sub_info.file_name_with_ext).exists()
         assert fh.get_resource_exists(report_uri)
         assert len(list(fh.iter_prefix(output_loc))) == 1
-        assert len(list(fh.iter_prefix(audit_files))) == 3
+        assert len(list(fh.iter_prefix(audit_files))) == 4
 
 
 def test_foundry_runner_error_at_bi_rules(movies_test_files, temp_ddb_conn):
@@ -228,7 +228,7 @@ def test_foundry_runner_error_at_bi_rules(movies_test_files, temp_ddb_conn):
 
         assert Path(processing_folder, sub_id, sub_info.file_name_with_ext).exists()
         assert output_loc is None
-        assert len(list(fh.iter_prefix(audit_files))) == 2
+        assert len(list(fh.iter_prefix(audit_files))) == 3
         assert audit_manager.get_submission_status(sub_id).processing_failed
         assert audit_manager.get_latest_processing_records().select("submission_result").pl().to_dicts()[0]["submission_result"] == "processing_failed"
 

@@ -14,9 +14,10 @@ from openpyxl.styles import Alignment, Font
 from openpyxl.utils.exceptions import IllegalCharacterError
 from openpyxl.worksheet.worksheet import Worksheet
 from polars import DataFrame
-from polars.exceptions import ColumnNotFoundError
 
 from dve.core_engine.configuration.v1 import V1ErrorReportConfig
+from dve.core_engine.models import EntityStatisticRecord
+from dve.core_engine.type_hints import EntityName
 from dve.pipeline.utils import SubmissionStatus
 from dve.reporting.constants import ErrorReportCategories, ErrorReportStatus
 
@@ -42,57 +43,47 @@ class SummaryItems:
     """any additional columns to add to the summary table"""
     error_report_config: V1ErrorReportConfig = field(default_factory=V1ErrorReportConfig)
     """user specificed config to change elements of the error report"""
+    entity_stats: dict[EntityName, EntityStatisticRecord] = field(default_factory=dict)
+    """statistics related to a given entity"""
 
     def create_summary_sheet(
         self,
         summary: Worksheet,
-        aggregates: DataFrame,
-        status,
+        status: ErrorReportStatus,
     ) -> Worksheet:
         """Creates a summary sheet for the excel spreadsheet"""
         # Create sheet for report summary
 
         self._add_submission_info(status, summary)
 
-        try:
-            agg_columns = aggregates["Table"].unique().to_list()
-        except ColumnNotFoundError:
-            agg_columns = []
-        tables = self.table_columns or agg_columns
-        tables = tables.copy()
+        if not self.entity_stats:
+            return summary
 
-        difference = set(agg_columns).difference(tables)
-        if difference:
-            tables.extend(difference)
+        entity_summary_header = ["", "Entity", "Total Number of Records Submitted"]
+        if self.error_report_config.record_rejection_reporting:
+            entity_summary_header.append("Total Number of Records Rejected")
+        summary.append(entity_summary_header)
+        summary[f"B{summary.max_row}"].font = Font(bold=True)
+        summary[f"C{summary.max_row}"].font = Font(bold=True)
+        summary[f"D{summary.max_row}"].font = Font(bold=True)
 
-        if self.additional_columns:
-            tables.extend(self.additional_columns)
-
-        if aggregates.is_empty():
-            error_summary = aggregates
-        else:
-            groups = ["Type", "Table"]
-
-            error_summary = (
-                # chaining methods on dataframes seems to confuse mypy
-                aggregates.group_by(groups).agg(*self.aggregations)  # type: ignore
+        for entity_name, entity_stats in sorted(self.entity_stats.items()):
+            summary.append(
+                [
+                    "",
+                    entity_name.upper(),
+                    entity_stats.number_of_submitted_records,
+                    (
+                        entity_stats.total_number_of_records_rejected
+                        if self.error_report_config.record_rejection_reporting
+                        else ""
+                    ),
+                ]
             )
-
-        try:
-            agg_types = aggregates["Type"].unique().to_list()
-        except ColumnNotFoundError:
-            agg_types = []
-
-        row_headings = self.row_headings or agg_types
-        difference = set(agg_columns).difference(tables)
-        if difference:
-            tables.extend(difference)
-
-        self._write_table(summary, tables, error_summary, row_headings)
 
         return summary
 
-    def get_submission_status(self, aggregates: DataFrame) -> str:
+    def get_submission_status(self, aggregates: DataFrame) -> ErrorReportStatus:
         """Returns the status of the submission based on the error data"""
         if self.submission_status.processing_failed:
             return ErrorReportStatus.PROCESSING_FAILED
@@ -128,7 +119,7 @@ class SummaryItems:
                     row.append(counts[0])
             summary.append(row)
 
-    def _add_submission_info(self, status: str, summary: Worksheet):
+    def _add_submission_info(self, status: ErrorReportStatus, summary: Worksheet):
         summary.title = "Summary"
         summary["B2"] = "Data Summary"
         summary.merge_cells("B2:G2")
@@ -137,7 +128,7 @@ class SummaryItems:
             Font(name="Arial", size=20),
         )
         if "Status" not in self.summary_dict:
-            summary.append(["", "Status", status])
+            summary.append(["", "Status", status.value])
 
         _key_renames = {
             "File Size": "File Size (Bytes)",
@@ -145,35 +136,7 @@ class SummaryItems:
         for key, value in self.summary_dict.items():
             summary.append(["", _key_renames.get(key, key), str(value)])
 
-        summary.append(
-            [
-                "",
-                "Total Number of Records Processed",
-                (
-                    self.submission_status.number_of_records
-                    if self.submission_status.number_of_records
-                    else 0
-                ),  # pylint: disable=C0301
-            ]
-        )
-        if status in (
-            ErrorReportStatus.PROCESSING_FAILED,
-            ErrorReportStatus.FILE_REJECTION,
-        ):
-            _records_rejected = self.submission_status.number_of_records
-        else:
-            _records_rejected = self.submission_status.number_of_records_rejected
-
-        if self.error_report_config.record_rejection_reporting:
-            summary.append(
-                [
-                    "",
-                    "Total Number of Records Rejected",
-                    _records_rejected,
-                ]
-            )
-
-        summary.append(["", ""])
+        summary.append(["", ""] * 2)
 
 
 class ExcelFormat:
@@ -213,14 +176,10 @@ class ExcelFormat:
         workbook = Workbook()
 
         status = summary_items.get_submission_status(self.summary_aggregates)
-        active_sheet: Optional[Worksheet] = workbook.active  # type: ignore
-
-        if active_sheet is None:
-            active_sheet = workbook.create_sheet()
+        active_sheet: Optional[Worksheet] = workbook.active or workbook.create_sheet()  # type: ignore
 
         summary = summary_items.create_summary_sheet(
-            active_sheet,
-            self.summary_aggregates,
+            summary=active_sheet,  # type: ignore
             status=status,
         )
         self._expand_columns(summary)

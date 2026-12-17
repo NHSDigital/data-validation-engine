@@ -131,3 +131,24 @@ def check_entity_row_counts(context: Context):
         expected_count = int(record["row_count"])
         output_df = read_output_parquet(processing_loc, entity_name, "business_rules")
         assert expected_count == output_df.shape[0], output_df
+
+@then("the entity statistics match the following information")
+def check_entity_statistics(context: Context):
+    pipe = get_pipeline(context).entity_stats
+    table: Table = context.table
+    if table is None:
+        raise ValueError("No table supplied in step")
+    row: Row
+    expected = {}
+    for row in table:
+        record: Dict[str, str] = row.as_dict()
+        expected[record["entity_name"]] = {
+            "number_of_submitted_records": int(record["number_of_submitted_records"]),
+            "number_of_records_projected": int(record["number_of_records_projected"]),
+        }
+
+    for entity_name, expected_stats in expected.items():
+        stat = pipe[entity_name].model_dump()
+        for key, expected_stat in expected_stats.items():
+            stat_result = stat[key]
+            assert stat_result == expected_stat, f"{key}: Got {stat_result} for {entity_name}. Expected: {expected_stat}."

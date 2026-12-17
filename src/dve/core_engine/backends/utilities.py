@@ -271,3 +271,10 @@ def polars_record_index(cls):
     setattr(cls, "add_record_index", _add_polars_record_index)
     setattr(cls, "drop_record_index", _drop_polars_record_index)
     return cls
+
+
+def get_all_pydantic_model_fields(model: BaseModel) -> dict[str, Any]:
+    """Returns a dictionary of all fields in a given pydantic model including computed fields"""
+    _base_fields = {name: _type.annotation for name, _type in model.model_fields.items()}
+    _computed_fields = {name: cf.return_type for name, cf in model.model_computed_fields.items()}
+    return _base_fields | _computed_fields

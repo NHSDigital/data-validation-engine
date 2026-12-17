@@ -5,6 +5,7 @@ from collections.abc import Iterable
 from functools import reduce
 from typing import Any, Optional, Union
 
+from delta.tables import DeltaTable
 from pyspark.sql import Column, DataFrame, DataFrameWriter, SparkSession
 from pyspark.sql.functions import col, lit, row_number
 from pyspark.sql.types import StructField, StructType
@@ -21,6 +22,7 @@ from dve.core_engine.backends.implementations.spark.spark_helpers import get_typ
 from dve.core_engine.backends.implementations.spark.utilities import database_exists, table_exists
 from dve.core_engine.models import (
     AuditRecord,
+    EntityStatisticRecord,
     ProcessingStatusRecord,
     SubmissionInfo,
     SubmissionStatisticsRecord,
@@ -48,11 +50,13 @@ class SparkAuditor(BaseAuditor[DataFrame]):
         name: str,
         table_format: Optional[SparkTableFormat] = "delta",
         spark: Optional[SparkSession] = None,
+        spark_schema_overide: StructType | None = None,
     ):
         self._db = database
         self._table_format = table_format
         self._partition_cols: list[str] = AUDIT_PARTITION_COLS.get(name, [])
         self._spark = spark if spark else SparkSession.builder.getOrCreate()
+        self._spark_schema_overide = spark_schema_overide
         super().__init__(name=name, record_type=record_type)
         if not table_exists(self._spark, f"{self._db}.{self._name}"):
             self._spark.createDataFrame([], self.spark_schema).write.saveAsTable(
@@ -69,7 +73,7 @@ class SparkAuditor(BaseAuditor[DataFrame]):
     @property
     def spark_schema(self) -> StructType:
         """The spark schema of the audit table"""
-        return StructType(
+        return self._spark_schema_overide or StructType(
             [
                 StructField(fld, get_type_from_annotation(dtype))
                 for fld, dtype in self.schema.items()
@@ -81,6 +85,10 @@ class SparkAuditor(BaseAuditor[DataFrame]):
         if self._table_format == "parquet":
             self._spark.catalog.refreshTable(self.fq_name)
         return self._spark.table(self.fq_name)
+
+    def get_dt(self) -> DeltaTable:
+        """Retrieve a delta table"""
+        return DeltaTable.forName(self._spark, self.fq_name)
 
     def combine_filters(self, filter_criteria: list[FilterCriteria]) -> Column:
         """Combine multiple filters to apply"""
@@ -198,6 +206,13 @@ class SparkAuditingManager(BaseAuditingManager[SparkAuditor, DataFrame]):
                 record_type=SubmissionStatisticsRecord,
                 database=self._database,
                 name="submission_statistics",
+                table_format=self._table_format,
+                spark=self._spark
+            ),
+            entity_statistics=SparkAuditor(
+                record_type=EntityStatisticRecord,
+                database=self._database,
+                name="entity_statistics",
                 table_format=self._table_format,
                 spark=self._spark,
             ),

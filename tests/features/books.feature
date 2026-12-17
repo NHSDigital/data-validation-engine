@@ -27,9 +27,12 @@ Feature: Pipeline tests using the books dataset
         Then An error report is produced
         And The statistics entry for the submission shows the following information
             | parameter                | value |
-            | record_count             | 4     |
             | number_record_rejections | 2     |
             | number_warnings          | 0     |
+        And the entity statistics match the following information
+            | entity_name  | number_of_submitted_records | number_of_records_projected |
+            | header       | 1                           | 0                           |
+            | nested_books | 4                           | 3                           |
 
     Scenario: Handle a file with a malformed tag (duckdb)
         Given I submit the books file malformed_books.xml for processing
@@ -74,6 +77,9 @@ Feature: Pipeline tests using the books dataset
         Then An error report is produced
         And The statistics entry for the submission shows the following information
             | parameter                | value |
-            | record_count             | 4     |
             | number_record_rejections | 2     |
             | number_warnings          | 0     |
+        And the entity statistics match the following information
+            | entity_name  | number_of_submitted_records | number_of_records_projected |
+            | header       | 1                           | 0                           |
+            | nested_books | 4                           | 3                           |

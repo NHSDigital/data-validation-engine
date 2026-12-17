@@ -22,7 +22,7 @@ class ErrorReportCategories(Enum):
         return self.value[1]
 
 
-class ErrorReportStatus:  # pylint: disable=R0903
+class ErrorReportStatus(Enum):  # pylint: disable=R0903
     """
     Statuses available within the error report.
     """

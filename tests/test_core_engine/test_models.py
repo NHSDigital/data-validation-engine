@@ -141,11 +141,3 @@ class TestAuditRecord:
         }
         
         assert AuditRecord(**data).date_updated == date(2025,12,1)
-
-    def test_audit_record_date_updated(self):
-        data = {
-            "submission_id": self.submission_id,
-            "date_updated": date(2025,12,1)
-        }
-
-        assert AuditRecord(**data).date_updated == date.today()
