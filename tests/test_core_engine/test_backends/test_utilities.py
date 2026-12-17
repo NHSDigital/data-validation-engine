@@ -9,9 +9,13 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, computed_field
 
-from dve.core_engine.backends.utilities import is_field_complex, stringify_model
+from dve.core_engine.backends.utilities import (
+    get_all_pydantic_model_fields,
+    is_field_complex,
+    stringify_model,
+)
 from dve.metadata_parser.domain_types import FormattedDatetime
 
 
@@ -110,3 +114,22 @@ def test_stringify_model():
     serialised_model_result = model_to_schema(stringify_model(MultiTypeModel))
 
     assert expected_dict == serialised_model_result
+
+
+class TestMixedFields(BaseModel):
+    submitted_field: str
+
+    @computed_field(return_type=str)
+    @property
+    def derived_field(self):
+        return self.submitted_field + "_test"
+
+
+def test_get_all_pydantic_model_fields():
+    mdl = TestMixedFields(submitted_field="test")
+    info = get_all_pydantic_model_fields(mdl)
+    expected = {
+        "submitted_field": str,
+        "derived_field": str,
+    }
+    assert info == expected

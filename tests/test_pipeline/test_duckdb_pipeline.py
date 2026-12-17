@@ -250,20 +250,28 @@ def test_get_submission_status(temp_ddb_conn):
             ]
         )
         aud.add_submission_statistics_records([
-            SubmissionStatisticsRecord(submission_id=sub_one.submission_id, record_count=5, number_submission_rejections=0, number_record_rejections=2, number_warnings=3),
+            SubmissionStatisticsRecord(
+                submission_id=sub_one.submission_id,
+                number_submission_rejections=0,
+                number_record_rejections=2,
+                number_warnings=3,
+            ),
         ])
-        
-        sub_stats_one = dve_pipeline.get_submission_status("test", sub_one.submission_id)
+
+        sub_stats_one = dve_pipeline.get_submission_status("test", sub_one.submission_id)  # type: ignore
+        assert sub_stats_one is not None
         assert sub_stats_one.submission_result == "validation_failed"
         assert sub_stats_one.validation_failed
         assert not sub_stats_one.processing_failed
-        assert sub_stats_one.number_of_records == 5
-        sub_stats_two = dve_pipeline.get_submission_status("test", sub_two.submission_id)
+
+        sub_stats_two = dve_pipeline.get_submission_status("test", sub_two.submission_id)  # type: ignore
+        assert sub_stats_two is not None
         assert sub_stats_two.submission_result == "processing_failed"
         assert not sub_stats_two.validation_failed
         assert sub_stats_two.processing_failed
-        sub_stats_3 = dve_pipeline.get_submission_status("test", "3")
+
+        sub_stats_3 = dve_pipeline.get_submission_status("test", "3")  # type: ignore
         dve_pipeline._logger.warning.assert_called_once_with(
             "Unable to determine status of submission_id: 3 in service test - assuming no issues."
-                )
+        )
         assert sub_stats_3

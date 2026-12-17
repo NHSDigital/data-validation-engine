@@ -26,9 +26,11 @@ Feature: Pipeline tests using the ambsys dataset
         Then An error report is produced
         And The statistics entry for the submission shows the following information
             | parameter                | value |
-            | record_count             | 13    |
             | number_record_rejections | 18    |
             | number_warnings          | 1     |
+        And the entity statistics match the following information
+            | entity_name  | number_of_submitted_records | number_of_records_projected |
+            | demographics | 13                          | 2                           |
 
     Scenario: Validate PID data with custom types (duckdb)
         Given I submit the demographics file basic_demographics.csv for processing
@@ -52,6 +54,8 @@ Feature: Pipeline tests using the ambsys dataset
         Then An error report is produced
         And The statistics entry for the submission shows the following information
             | parameter                | value |
-            | record_count             | 13    |
             | number_record_rejections | 18    |
             | number_warnings          | 1     |
+        And the entity statistics match the following information
+            | entity_name  | number_of_submitted_records | number_of_records_projected |
+            | demographics | 13                          | 2                           |

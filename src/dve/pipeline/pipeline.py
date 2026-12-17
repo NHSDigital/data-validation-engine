@@ -23,6 +23,7 @@ from dve.common.error_utils import (
     get_feedback_errors_uri,
     get_processing_errors_uri,
     load_feedback_messages,
+    scan_messages_for_submission_failures,
 )
 from dve.core_engine.backends.base.auditing import BaseAuditingManager
 from dve.core_engine.backends.base.contract import BaseDataContract
@@ -40,7 +41,11 @@ from dve.core_engine.configuration.v1.hierarchy import EntityHierarchy
 from dve.core_engine.exceptions import CriticalProcessingError
 from dve.core_engine.loggers import get_logger
 from dve.core_engine.message import FeedbackMessage
-from dve.core_engine.models import SubmissionInfo, SubmissionStatisticsRecord
+from dve.core_engine.models import (
+    EntityStatisticRecord,
+    SubmissionInfo,
+    SubmissionStatisticsRecord,
+)
 from dve.core_engine.type_hints import URI, DVEStageName, EntityName, FileURI, InfoURI
 from dve.parser import file_handling as fh
 from dve.parser.file_handling.implementations.file import LocalFilesystemImplementation
@@ -85,6 +90,7 @@ class BaseDVEPipeline:
         self._rec_tracking_lock = Lock()
         self._aggregates_lock = Lock()
         self._backend_reader_kwargs = backend_reader_kwargs
+        self._entity_stats: dict[EntityName, EntityStatisticRecord] = {}
 
         if self._data_contract:
             self._data_contract.logger = self._logger
@@ -144,6 +150,34 @@ class BaseDVEPipeline:
             )
             return SubmissionStatus()
         return submission_status
+
+    @property
+    def entity_stats(self) -> dict[EntityName, EntityStatisticRecord]:
+        """Statistics for a given entity"""
+        return self._entity_stats
+
+    def add_entity_stats(self, entity_name: EntityName, stats: EntityStatisticRecord):
+        """Adds or fully replaces statistics for a given entity"""
+        self._entity_stats[entity_name] = stats
+
+    def update_entity_stats(
+        self,
+        entity_name: EntityName,
+        number_of_submitted_records: int | None = None,
+        number_of_projected_records: int | None = None,
+    ):
+        """Update the statistics for an existing entity"""
+        _cur_data = self.entity_stats[entity_name]
+        self.entity_stats[entity_name] = EntityStatisticRecord(
+            submission_id=_cur_data.submission_id,
+            entity_name=entity_name,
+            number_of_submitted_records=(
+                number_of_submitted_records or _cur_data.number_of_submitted_records
+            ),
+            number_of_records_projected=(
+                number_of_projected_records or _cur_data.number_of_records_projected
+            )
+        )
 
     @validate_call
     def _move_submission_to_working_location(
@@ -360,6 +394,24 @@ class BaseDVEPipeline:
             )
             submission_status.validation_failed = True
             return submission_info, submission_status
+
+        if self.step_implementations:
+            ft_path = fh.joinuri(
+                self.processed_files_path, submission_info.submission_id, "transform"
+            )
+            for parquet_uri, _ in fh.iter_prefix(ft_path):
+                entity_name = fh.get_file_name(parquet_uri)
+                self.add_entity_stats(
+                    entity_name,
+                    EntityStatisticRecord(
+                        submission_id=submission_info.submission_id,
+                        entity_name=entity_name,
+                        number_of_submitted_records=self.get_entity_count(
+                            self.step_implementations.read_parquet(parquet_uri)  # type: ignore
+                        )
+                    )
+                )
+
         return submission_info, submission_status
 
     def file_transformation_step(
@@ -781,24 +833,45 @@ class BaseDVEPipeline:
             working_directory, entity_manager, entity_hierarchy
         )
 
-        submission_status.number_of_records = self.get_entity_count(
-            entity=self.step_implementations.read_parquet(  # type: ignore
-                fh.joinuri(
-                    self.processed_files_path,
-                    submission_info.submission_id,
-                    "data_contract",
-                    rules.global_variables.get("entity", submission_info.dataset_id),
+        for entity_name in entity_manager.entities:
+            projected_records_ct = (
+                self.get_entity_count(
+                    self.step_implementations.read_parquet(  # type: ignore
+                        fh.joinuri(
+                            self.processed_files_path,
+                            submission_info.submission_id,
+                            "business_rules",
+                            entity_name,
+                        )
+                    )
                 )
             )
-        )
-        submission_status.number_of_records_rejected = (
-            submission_status.number_of_records
-            - self.get_entity_count(
-                entity_manager.entities[
-                    rules.global_variables.get("entity", submission_info.dataset_id)
-                ]
-            )
-        )
+            if entity_name in self.entity_stats:
+                projected_records_ct = (
+                    projected_records_ct
+                    if not scan_messages_for_submission_failures(
+                        fh.joinuri(
+                            self.processed_files_path,
+                            submission_info.submission_id,
+                            "errors",
+                        )
+                    )
+                    else 0
+                )
+                self.update_entity_stats(
+                    entity_name=entity_name,
+                    number_of_projected_records=projected_records_ct,
+                )
+            else:
+                self.entity_stats[entity_name] = EntityStatisticRecord(
+                    submission_id=submission_info.submission_id,
+                    entity_name=entity_name,
+                    number_of_submitted_records=projected_records_ct,
+                    number_of_records_projected=projected_records_ct,
+                )
+                self._logger.warning(
+                    f"Recording entity statistics on `{entity_name}` which has no submission stats."
+                )
 
         return submission_info, submission_status
 
@@ -986,7 +1059,7 @@ class BaseDVEPipeline:
             error_report_config.record_rejection_reporting,
         )
 
-        if not submission_status.number_of_records:
+        if not self.entity_stats:
             sub_stats = None
         else:
             err_types = {
@@ -997,7 +1070,6 @@ class BaseDVEPipeline:
             }
             sub_stats = SubmissionStatisticsRecord(
                 submission_id=submission_info.submission_id,
-                record_count=submission_status.number_of_records,
                 number_submission_rejections=err_types.get(
                     ErrorReportCategories.FILE_REJECTION.reporting_name, 0
                 ),
@@ -1023,6 +1095,7 @@ class BaseDVEPipeline:
                 or e != ErrorReportCategories.RECORD_REJECTION
             ],
             error_report_config=error_report_config,
+            entity_stats=self.entity_stats,
         )
 
         workbook = er.ExcelFormat(
@@ -1074,7 +1147,6 @@ class BaseDVEPipeline:
             futures.append((info, status, pool.submit(self.error_report, info, status)))
 
         for info_dict, status in failed_file_transformation:
-            status.number_of_records = 0
             futures.append((info_dict, status, pool.submit(self.error_report, info_dict, status)))
 
         for sub_info, status, future in futures:
@@ -1143,5 +1215,6 @@ class BaseDVEPipeline:
                     ],
                     failed_transformation,
                 )
+                self._audit_tables.add_entity_statistic_records(list(self.entity_stats.values()))
 
         yield from report_results  # type: ignore

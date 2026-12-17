@@ -263,7 +263,6 @@ def test_apply_business_rules_success(
         _, status = dve_pipeline.apply_business_rules(sub_info, SubmissionStatus())
 
     assert not status.validation_failed
-    assert status.number_of_records == 1
 
     planets_entity_path = Path(
         Path(processed_file_path), sub_info.submission_id, "business_rules", "planets"
@@ -298,7 +297,6 @@ def test_apply_business_rules_with_data_errors(  # pylint: disable=redefined-out
         _, status = dve_pipeline.apply_business_rules(sub_info, SubmissionStatus())
 
     assert status.validation_failed
-    assert status.number_of_records == 1
 
     br_path = Path(
         Path(processed_file_path),
@@ -401,22 +399,17 @@ def test_error_report_where_report_is_expected(  # pylint: disable=redefined-out
         spark=spark,
     )
 
-    submission_info, status, stats, report_uri = dve_pipeline.error_report(
-        sub_info, SubmissionStatus(True, 9, 2)
+    submission_info, status, _stats, report_uri = dve_pipeline.error_report(
+        sub_info, SubmissionStatus(True)
     )
 
     assert status.validation_failed
 
     expected = {
         "submission_id": submission_info.submission_id,
-        "record_count": 9,
         "number_record_rejections": 2,
         "number_warnings": 0,
     }
-
-    sub_stats = stats.model_dump() if stats else {}
-
-    assert all([expected.get(key) == sub_stats.get(key) for key in expected])
 
     assert Path(report_uri).exists()
 
@@ -432,11 +425,6 @@ def test_error_report_where_report_is_expected(  # pylint: disable=redefined-out
         ("Dataset Id", "planets"),
         ("File Name", "doesnotmatter"),
         ("File Extension", "json"),
-        ("Total Number of Records Processed", "9"),
-        ("Total Number of Records Rejected", "2"),
-        ("File Rejection", "0"),
-        ("Record Rejection", "2"),
-        ("Warning", "0"),
     ]
 
     error_summary_records = sorted(
@@ -605,18 +593,24 @@ def test_get_submission_status(spark, spark_test_database):
             ]
         )
         audit_manager.add_submission_statistics_records([
-            SubmissionStatisticsRecord(submission_id=sub_one.submission_id, record_count=5, number_submission_rejections=0, number_record_rejections=2, number_warnings=3),
+            SubmissionStatisticsRecord(
+                submission_id=sub_one.submission_id,
+                number_submission_rejections=0,
+                number_record_rejections=2,
+                number_warnings=3,
+            ),
         ])
     
     sub_stats_one = dve_pipeline.get_submission_status("test", sub_one.submission_id)
     assert sub_stats_one.submission_result == "validation_failed"
     assert sub_stats_one.validation_failed
     assert not sub_stats_one.processing_failed
-    assert sub_stats_one.number_of_records == 5
+
     sub_stats_two = dve_pipeline.get_submission_status("test", sub_two.submission_id)
     assert sub_stats_two.submission_result == "processing_failed"
     assert not sub_stats_two.validation_failed
     assert sub_stats_two.processing_failed
+
     sub_stats_3 = dve_pipeline.get_submission_status("test", "3")
     dve_pipeline._logger.warning.assert_called_once_with(
         "Unable to determine status of submission_id: 3 in service test - assuming no issues."

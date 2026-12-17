@@ -195,4 +195,4 @@ def test_sub_status_failed_processing():
         row_headings=["Submission Failure", "Warning"],
         table_columns=["Planet", "Derived"],
     )
-    assert summary_items.get_submission_status(pl.DataFrame()) == "There was an issue processing the submission. Please contact support."
+    assert summary_items.get_submission_status(pl.DataFrame()).value == "There was an issue processing the submission. Please contact support."

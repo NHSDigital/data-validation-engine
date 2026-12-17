@@ -18,8 +18,10 @@ from typing import Any, ClassVar, Generic, Optional, TypeVar, Union
 from pydantic import ValidationError, validate_call
 from typing_extensions import Literal, get_origin
 
+from dve.core_engine.backends.utilities import get_all_pydantic_model_fields
 from dve.core_engine.models import (
     AuditRecord,
+    EntityStatisticRecord,
     ProcessingStatusRecord,
     SubmissionInfo,
     SubmissionStatisticsRecord,
@@ -99,8 +101,8 @@ class BaseAuditor(Generic[AuditReturnType]):
     def schema(self) -> dict[str, type]:
         """Determine python schema of auditor"""
         return {
-            fld: str if get_origin(mdl.annotation) == Literal else mdl.annotation  # type: ignore
-            for fld, mdl in self._record_type.model_fields.items()
+            fld: str if get_origin(ty) == Literal else ty  # type: ignore
+            for fld, ty in get_all_pydantic_model_fields(self._record_type).items()  # type: ignore
         }
 
     @staticmethod
@@ -166,6 +168,7 @@ class BaseAuditingManager(
         processing_status: AuditorType,
         submission_info: AuditorType,
         submission_statistics: AuditorType,
+        entity_statistics: AuditorType,
         transfers: AuditorType,
         pool: Optional[ExecutorType] = None,
     ):
@@ -173,6 +176,7 @@ class BaseAuditingManager(
         self._processing_status = processing_status
         self._submission_info = submission_info
         self._submission_statistics = submission_statistics
+        self._entity_statistics = entity_statistics
         self._transfers = transfers
         self.pool = pool
         if self.pool is not None:
@@ -202,10 +206,10 @@ class BaseAuditingManager(
         if self.pool:
             return self._submit(
                 audit_object=self._processing_status,
-                records=[dict(rec) for rec in processing_records],
+                records=[rec.model_dump() for rec in processing_records],
             )
         return self._processing_status.add_records(
-            records=[dict(rec) for rec in processing_records]
+            records=[rec.model_dump() for rec in processing_records]
         )
 
     @validate_call
@@ -237,7 +241,7 @@ class BaseAuditingManager(
         # get timestamp of update and date of update to align
         # submission_info and processing_status tables
         time_now: datetime = datetime.now()
-        ts_info = {"time_updated": time_now, "date_updated": time_now.date()}
+        ts_info = {"time_updated": time_now}
 
         processing_status_recs: list[dict[str, Any]] = []
         submission_info_recs: list[dict[str, Any]] = []
@@ -254,7 +258,7 @@ class BaseAuditingManager(
             }
             processing_status_recs.append(processing_rec)
             if sub_info:
-                sub_info_rec = {**dict(sub_info), **ts_info}
+                sub_info_rec = sub_info.model_dump()
                 submission_info_recs.append(sub_info_rec)
 
         if self.pool:
@@ -516,15 +520,10 @@ class BaseAuditingManager(
         except StopIteration:
             return None
         sub_status = SubmissionStatus()
-        sub_stats_rec: Optional[SubmissionStatisticsRecord] = self.get_submission_statistics(
-            submission_id
-        )
         if processing_rec.submission_result == "processing_failed":
             sub_status.processing_failed = True
         if processing_rec.submission_result == "validation_failed":
             sub_status.validation_failed = True
-        if sub_stats_rec:
-            sub_status.number_of_records = sub_stats_rec.record_count
 
         return sub_status
 
@@ -618,3 +617,41 @@ class BaseAuditingManager(
             )
         except StopIteration:
             return None
+
+    @validate_call
+    def get_all_entity_statistic_records(self) -> list[EntityStatisticRecord]:
+        """Retrieve all entity statistics for a given submission"""
+        return self._entity_statistics.retrieve_records([])
+
+    @validate_call
+    def get_entity_statistic_record(
+        self,
+        sub_id: str,
+        entity_names: list[str] | None = None
+    ) -> EntityStatisticRecord:
+        """Retrieve entity statistics for a given entity under a given submission"""
+        filters = [FilterCriteria("submission_id", sub_id)]
+        if entity_names:
+            filters.append(FilterCriteria("entity_name", entity_names, operator.contains))
+
+        return next(  # type: ignore
+            iter(
+                self._entity_statistics.conv_to_records(
+                    self._entity_statistics.retrieve_records(filters)
+                )
+            )
+        )
+
+    @validate_call
+    def add_entity_statistic_records(
+        self,
+        records: list[EntityStatisticRecord],
+    ):
+        """Create a new entry for entity statistic"""
+        _serialised_records = [record.model_dump() for record in records]
+        if self.pool:
+            return self._submit(
+                audit_object=self._entity_statistics,
+                records=_serialised_records
+            )
+        return self._entity_statistics.add_records(records=_serialised_records)

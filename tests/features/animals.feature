@@ -23,9 +23,11 @@ Feature: Pipeline tests using the animal dataset
         Then An error report is produced
         And The statistics entry for the submission shows the following information
             | parameter                | value |
-            | record_count             | 5     |
             | number_record_rejections | 0     |
             | number_warnings          | 0     |
+        And the entity statistics match the following information
+            | entity_name | number_of_submitted_records | number_of_records_projected |
+            | animals     | 5                           | 3                           |
 
     Scenario: Validate XML data with a mixture of error types in (duckdb)
         Given I submit the animals file animals_mixture.xml for processing
@@ -53,7 +55,9 @@ Feature: Pipeline tests using the animal dataset
         Then An error report is produced
         And The statistics entry for the submission shows the following information
             | parameter                    | value |
-            | record_count                 | 7     |
             | number_submission_rejections | 1     |
             | number_record_rejections     | 0     |
             | number_warnings              | 1     |
+        And the entity statistics match the following information
+            | entity_name | number_of_submitted_records | number_of_records_projected |
+            | animals     | 7                           | 0                           |

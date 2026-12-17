@@ -10,8 +10,12 @@ import pytest
 from duckdb import ColumnExpression, ConstantExpression, DuckDBPyConnection, connect
 
 from dve.core_engine.backends.implementations.duckdb.auditing import DDBAuditingManager
-from dve.core_engine.models import ProcessingStatusRecord, SubmissionInfo, SubmissionStatisticsRecord
-from dve.pipeline.utils import SubmissionStatus
+from dve.core_engine.models import (
+    EntityStatisticRecord,
+    ProcessingStatusRecord,
+    SubmissionInfo,
+    SubmissionStatisticsRecord,
+)
 
 
 @pytest.fixture(scope="function")
@@ -420,25 +424,67 @@ def test_get_submission_status(ddb_audit_manager_threaded: DDBAuditingManager):
             ]
         )
         aud.add_submission_statistics_records([
-            SubmissionStatisticsRecord(submission_id=sub_1.submission_id, record_count=5, number_submission_rejections=0, number_record_rejections=2, number_warnings=3),
-            SubmissionStatisticsRecord(submission_id=sub_4.submission_id, record_count=20, number_submission_rejections=0, number_record_rejections=0, number_warnings=1)
+            SubmissionStatisticsRecord(
+                submission_id=sub_1.submission_id,
+                number_submission_rejections=0,
+                number_record_rejections=2,
+                number_warnings=3,
+            ),
+            SubmissionStatisticsRecord(
+                submission_id=sub_4.submission_id,
+                number_submission_rejections=0,
+                number_record_rejections=0,
+                number_warnings=1,
+            )
         ])
 
     sub_stats_1 = ddb_audit_manager_threaded.get_submission_status(sub_1.submission_id)
+    assert sub_stats_1 is not None
     assert sub_stats_1.submission_result == "validation_failed"
     assert sub_stats_1.validation_failed
     assert not sub_stats_1.processing_failed
-    assert sub_stats_1.number_of_records == 5
+
     sub_stats_2 = ddb_audit_manager_threaded.get_submission_status(sub_2.submission_id)
+    assert sub_stats_2 is not None
     assert sub_stats_2.submission_result == "processing_failed"
     assert not sub_stats_2.validation_failed
     assert sub_stats_2.processing_failed
+
     sub_stats_3 = ddb_audit_manager_threaded.get_submission_status(sub_3.submission_id)
+    assert sub_stats_3 is not None
     assert not sub_stats_3.validation_failed
     assert not sub_stats_3.processing_failed
+
     sub_stats_4 = ddb_audit_manager_threaded.get_submission_status(sub_4.submission_id)
+    assert sub_stats_4 is not None
     assert sub_stats_4.submission_result == "success"
     assert not sub_stats_4.validation_failed
     assert not sub_stats_4.processing_failed
-    assert sub_stats_4.number_of_records == 20
     assert not ddb_audit_manager_threaded.get_submission_status("5")
+
+
+def test_add_and_get_entity_statistics(ddb_audit_manager_threaded: DDBAuditingManager):
+    with ddb_audit_manager_threaded as aud:
+        aud.add_entity_statistic_records([
+            EntityStatisticRecord(
+                submission_id="1",
+                entity_name="test",
+                number_of_submitted_records=1
+            )
+        ])
+        aud.add_entity_statistic_records([
+            EntityStatisticRecord(
+                submission_id="2",
+                entity_name="test_two",
+                number_of_submitted_records=1,
+                number_of_records_projected=1,
+            )
+        ])
+
+    rec = ddb_audit_manager_threaded.get_entity_statistic_record("1")
+    assert rec.submission_id == "1"
+    assert rec.entity_name == "test"
+    assert rec.number_of_submitted_records == 1
+
+    recs = ddb_audit_manager_threaded.get_all_entity_statistic_records()
+    assert len(recs) == 2

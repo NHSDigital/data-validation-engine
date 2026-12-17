@@ -17,8 +17,8 @@ from pydantic import (
     Field,
     FilePath,
     ValidationInfo,
+    computed_field,
     field_validator,
-    model_validator,
 )
 
 from dve.core_engine.backends.metadata.contract import ReaderConfig
@@ -34,17 +34,14 @@ class AuditRecord(BaseModel):
 
     submission_id: str
     """Unique id of the submission"""
-    # todo - why bother supplying a date_updated here when it gets overwritten by time? Only works if you supply both values  # pylint: disable=C0301
-    date_updated: Optional[dt.date] = None
-    """The date the record was added to the table"""
-    time_updated: Optional[dt.datetime] = Field(default_factory=dt.datetime.now)
+    time_updated: dt.datetime = Field(default_factory=dt.datetime.now)
     """The timestamp the record was added to the table"""
 
-    @model_validator(mode="after")
-    def populate_date_updated(self):
+    @computed_field(return_type=dt.date)  # type: ignore
+    @property
+    def date_updated(self):
         """Add date_updated from time_updated value"""
-        self.date_updated = self.time_updated.date()  # pylint: disable=E1101
-        return self
+        return self.time_updated.date()  # pylint: disable=E1101
 
 
 class SubmissionInfoMismatchWarning(UserWarning):
@@ -113,11 +110,29 @@ class SubmissionInfo(AuditRecord):
         }
 
 
+class EntityStatisticRecord(AuditRecord, validate_assignment=True):
+    """Entity level statistics"""
+
+    entity_name: str
+    """Name of the entity the stats are associated with"""
+    number_of_submitted_records: int
+    """Number of records within the associated entity after file transformation"""
+    number_of_records_projected: int = 0
+    """Number of records remaining within the associated entity post business rules filtering"""
+
+    @computed_field(return_type=int)  # type: ignore
+    @property
+    def total_number_of_records_rejected(self):
+        """
+        Return the difference between number of records submitted vs the number of records remaining
+        in an entity post business rules filtering.
+        """
+        return self.number_of_submitted_records - self.number_of_records_projected
+
+
 class SubmissionStatisticsRecord(AuditRecord):
     """Record detailing key metrics from dve processing"""
 
-    record_count: Optional[int]
-    """Count of records in the submitted file"""
     number_submission_rejections: Optional[int]
     """Number of submission rejections raised following validation"""
     number_record_rejections: Optional[int]

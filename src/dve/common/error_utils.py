@@ -9,6 +9,8 @@ from queue import Queue
 from threading import Thread
 from typing import Optional, Union
 
+import polars as pl
+
 import dve.parser.file_handling as fh
 from dve.core_engine.exceptions import CriticalProcessingError
 from dve.core_engine.loggers import get_logger
@@ -113,6 +115,24 @@ def load_all_error_messages(error_directory_uri: URI) -> Iterable[UserMessage]:
             if err_file.endswith(".jsonl")
         ]
     )
+
+
+def scan_messages_for_submission_failures(error_directory_uri: URI) -> bool:
+    """Scan error message files for any submission/file rejection failures."""
+    for ef, _ in fh.iter_prefix(error_directory_uri):
+        if not ef.endswith(".jsonl"):
+            continue
+
+        has_submission_failure = not (
+            pl.scan_ndjson(ef)
+            .filter(pl.col("FailureType") == "submission")
+            .limit(1)
+            .collect()
+            .is_empty()
+        )
+        if has_submission_failure:
+            return True
+    return False
 
 
 class BackgroundMessageWriter:
