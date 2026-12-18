@@ -1,16 +1,15 @@
 # pylint: disable=C0209
 """Base auditing objects and managers for use of DVE services"""
 
-import multiprocessing
+import logging
 import operator
 import threading
-import time
+import warnings
 from abc import abstractmethod
 from collections.abc import Callable, Iterable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from multiprocessing import Queue as ProcessQueue
 from queue import Queue as ThreadQueue
 from types import TracebackType
 from typing import Any, ClassVar, Generic, Optional, TypeVar, Union
@@ -18,6 +17,7 @@ from typing import Any, ClassVar, Generic, Optional, TypeVar, Union
 from pydantic import ValidationError, validate_call
 from typing_extensions import Literal, get_origin
 
+from dve.core_engine.loggers import get_logger
 from dve.core_engine.models import (
     AuditRecord,
     ProcessingStatusRecord,
@@ -25,13 +25,7 @@ from dve.core_engine.models import (
     SubmissionStatisticsRecord,
     TransferRecord,
 )
-from dve.core_engine.type_hints import (
-    BinaryComparator,
-    ExecutorType,
-    ProcessingStatus,
-    QueueType,
-    SubmissionResult,
-)
+from dve.core_engine.type_hints import BinaryComparator, ProcessingStatus, SubmissionResult
 from dve.pipeline.utils import SubmissionStatus
 
 AuditReturnType = TypeVar("AuditReturnType")  # pylint: disable=invalid-name
@@ -155,6 +149,7 @@ AuditorType = TypeVar("AuditorType", bound=BaseAuditor)  # pylint: disable=C0103
 SubmissionMetadata = TypeVar("SubmissionMetadata", bound=SubmissionInfo)
 
 
+# pylint: disable=R0902
 class BaseAuditingManager(
     Generic[AuditorType, AuditReturnType]
 ):  # pylint: disable=too-many-public-methods
@@ -167,20 +162,21 @@ class BaseAuditingManager(
         submission_info: AuditorType,
         submission_statistics: AuditorType,
         transfers: AuditorType,
-        pool: Optional[ExecutorType] = None,
+        run_in_background: bool = True,
+        logger: Optional[logging.Logger] = None,
     ):
         """Audit manager to handle writing of audit information to auditors."""
         self._processing_status = processing_status
         self._submission_info = submission_info
         self._submission_statistics = submission_statistics
         self._transfers = transfers
-        self.pool = pool
-        if self.pool is not None:
-            thread = isinstance(self.pool, ThreadPoolExecutor)
-            self.queue: QueueType = ThreadQueue() if thread else ProcessQueue()
-            self.pool_result = self.pool.submit(self._process_queue)
-            self.clear_down = False
-            self.processing_lock = threading.Lock() if thread else multiprocessing.Lock()
+        self._logger = logger or get_logger(__name__)
+        self._run_in_background = run_in_background
+        self._pool: Optional[ThreadPoolExecutor] = None
+        self._pool_result: Optional[Future] = None
+        self._queue: Optional[ThreadQueue] = None
+        self._processing_lock: Optional[threading.Lock] = None
+        self._within_context: bool = False
 
     @abstractmethod
     def combine_auditor_information(
@@ -199,10 +195,15 @@ class BaseAuditingManager(
     @validate_call
     def add_processing_records(self, processing_records: list[ProcessingStatusRecord]):
         """Add an entry to the processing_status auditor."""
-        if self.pool:
+        if self._pool:
             return self._submit(
                 audit_object=self._processing_status,
                 records=[dict(rec) for rec in processing_records],
+            )
+        if self._run_in_background:
+            warnings.warn(
+                "Managing audit updates on background thread requires AuditManager "
+                + "to be used as a context manager. Audit update will run syncronously."
             )
         return self._processing_status.add_records(
             records=[dict(rec) for rec in processing_records]
@@ -211,19 +212,29 @@ class BaseAuditingManager(
     @validate_call
     def add_submission_statistics_records(self, sub_stats: list[SubmissionStatisticsRecord]):
         """Add an entry to the submission statistics auditor."""
-        if self.pool:
+        if self._pool:
             return self._submit(
                 audit_object=self._submission_statistics,
                 records=[dict(rec) for rec in sub_stats],
+            )
+        if self._run_in_background:
+            warnings.warn(
+                "Managing audit updates on background thread requires AuditManager "
+                + "to be used as a context manager. Audit update will run syncronously."
             )
         return self._submission_statistics.add_records(records=[dict(rec) for rec in sub_stats])
 
     @validate_call
     def add_transfer_records(self, transfer_records: list[TransferRecord]):
         """Add an entry to the transfers auditor"""
-        if self.pool:
+        if self._pool:
             return self._submit(
                 audit_object=self._transfers, records=[dict(rec) for rec in transfer_records]
+            )
+        if self._run_in_background:
+            warnings.warn(
+                "Managing audit updates on background thread requires AuditManager "
+                + "to be used as a context manager. Audit update will run syncronously."
             )
         return self._transfers.add_records(records=[dict(rec) for rec in transfer_records])
 
@@ -257,50 +268,44 @@ class BaseAuditingManager(
                 sub_info_rec = {**dict(sub_info), **ts_info}
                 submission_info_recs.append(sub_info_rec)
 
-        if self.pool:
+        if self._run_in_background and not self._pool:
+            warnings.warn(
+                "Managing audit updates on background thread requires AuditManager "
+                + "to be used as a context manager. Audit update will run syncronously."
+            )
+        if self._pool:
             self._submit(audit_object=self._processing_status, records=processing_status_recs)
             self._submit(audit_object=self._submission_info, records=submission_info_recs)
         else:
             self._processing_status.add_records(records=processing_status_recs)
             self._submission_info.add_records(records=submission_info_recs)
+
         return submissions
 
     def _submit(self, **kwargs):
-        self.queue.put(kwargs)
+        self._queue.put(kwargs)  # type: ignore
 
     def _process_queue(self):
         while True:
-            if self.queue.empty():
-                time.sleep(2)
-                continue
-            item = self.queue.get()
+            item = self._queue.get()  # type: ignore
             if item is None:
                 break
             try:
-                with self.processing_lock:
+                with self._processing_lock:
                     item.get("audit_object").add_records(item.get("records"))
-            except Exception as exc:  # pylint: disable=broad-except
-                print(exc)  # TODO - log this - rather than print
+            except Exception:  # pylint: disable=broad-except
+                self._logger.exception("Auditing raised exception")
             finally:
-                self.queue.task_done()
+                self._queue.task_done()
 
     def is_writing(self) -> bool:
         """Check if the audit manager is currently writing data to auditors"""
-        if self.pool is None:
+        if self._pool is None:
             return False
-        if isinstance(self.processing_lock, type(threading.Lock())):
-            locked = self.processing_lock.locked()
-        else:
-            # process locks don't have a locked method, if we try to aquire with a low timeout
-            # if it succeeds then the lock is free. if it fails then it's not
-            try:
-                self.processing_lock.acquire(timeout=0.001)  # type: ignore
-                locked = False
-                self.processing_lock.release()  # type: ignore
-            except TimeoutError:
-                locked = True
 
-        return not self.queue.empty() or locked
+        locked = self._processing_lock.locked()  # type: ignore
+
+        return not self._queue.empty() or locked  # type: ignore
 
     def mark_transform(self, submission_ids: list[str], **kwargs):
         """Update submission processing_status to file_transformation."""
@@ -530,12 +535,12 @@ class BaseAuditingManager(
 
     def __enter__(self):
         """Use audit table as context manager"""
-        if self.pool and self.pool_result.done():
-            thread = isinstance(self.pool, ThreadPoolExecutor)
-            self.queue: QueueType = ThreadQueue() if thread else ProcessQueue()
-            self.pool_result = self.pool.submit(self._process_queue)
-            self.clear_down = False
-            self.processing_lock = threading.Lock() if thread else multiprocessing.Lock()
+        self._within_context = True
+        if self._run_in_background:
+            self._pool = ThreadPoolExecutor()
+            self._queue = ThreadQueue()
+            self._processing_lock = threading.Lock()
+            self._pool_result = self._pool.submit(self._process_queue)
         return self
 
     def __exit__(
@@ -545,10 +550,17 @@ class BaseAuditingManager(
         traceback: Optional[TracebackType],
     ) -> None:
         """Use audit table as context manager"""
-        if self.pool:
-            self.queue.put(None)
-            print(self.pool_result.result())
-            self.pool.shutdown(wait=True)
+        self._within_context = False
+        if self._pool:
+            self._queue.join()  # type: ignore
+            self._queue.put(None)  # type: ignore
+            self._pool_result.result()  # type: ignore
+            self._pool.shutdown()
+
+        self._pool = None
+        self._queue = None
+        self._processing_lock = None
+        self._pool_result = None
 
     def _get_status(
         self,

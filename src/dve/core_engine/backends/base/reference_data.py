@@ -2,7 +2,7 @@
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator, Mapping
-from typing import ClassVar, Generic, Optional, Union, get_type_hints
+from typing import Any, ClassVar, Generic, Optional, Union, get_type_hints
 
 from pydantic import BaseModel, Field
 from typing_extensions import Annotated, Literal
@@ -200,6 +200,11 @@ class BaseRefDataLoader(Generic[EntityType], Mapping[EntityName, EntityType], AB
         entity = func(self, config)
         self.entity_cache[entity_name] = entity
         return entity
+
+    @abstractmethod
+    def add_submission_info_to_reference_data(self, submission_info: dict[str, Any]):
+        """Load submission info into a reference data entity"""
+        raise NotImplementedError()
 
     def __getitem__(self, key: EntityName) -> EntityType:
         try:
