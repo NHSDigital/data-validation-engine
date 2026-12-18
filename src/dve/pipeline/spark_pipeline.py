@@ -30,34 +30,54 @@ class SparkDVEPipeline(BaseDVEPipeline):
     def __init__(
         self,
         processed_files_path: URI,
-        audit_tables: SparkAuditingManager,
-        rules_path: Optional[URI],
+        database: str,
+        rules_path: URI,
         submitted_files_path: Optional[URI],
         spark: Optional[SparkSession] = None,
         job_run_id: Optional[int] = None,
         logger: Optional[logging.Logger] = None,
     ):
         self._spark = spark if spark else SparkSession.builder.getOrCreate()
+        self._database = database
+        self._data_contract: Optional[SparkDataContract] = None
+        self._step_implementations: Optional[SparkStepImplementations] = None
+        self._ref_data: Optional[SparkRefDataLoader] = None
         super().__init__(
             processed_files_path,
-            audit_tables,
-            SparkDataContract(spark_session=self._spark),
-            SparkStepImplementations.register_udfs(self._spark),
             rules_path,
+            SparkAuditingManager(
+                database=self._database, run_in_background=True, spark=self._spark
+            ),
             submitted_files_path,
             job_run_id,
             logger,
         )
 
-    def init_reference_data_loader(
-        self, reference_data_config: dict[str, ReferenceConfig], **kwargs
-    ) -> SparkRefDataLoader:
-        return SparkRefDataLoader(
-            spark=self._spark,
-            reference_data_config=reference_data_config,
-            dataset_config_uri=fh.get_parent(self._rules_path),  # type: ignore
-            **kwargs
-        )
+    def get_data_contract(self) -> SparkDataContract:
+        with self._dc_lock:
+            if not self._data_contract:
+                self._data_contract = SparkDataContract(
+                    logger=self._logger, spark_session=self._spark
+                )
+            return self._data_contract  # type: ignore
+
+    def get_step_implementations_and_ref_data(
+        self, reference_data_config: dict[str, ReferenceConfig]
+    ) -> tuple[SparkStepImplementations, SparkRefDataLoader]:
+        with self._br_lock:
+            if not self._step_implementations:
+                self._step_implementations = SparkStepImplementations.register_udfs(
+                    spark_session=self._spark
+                )
+
+            if not self._ref_data:
+                self._ref_data = SparkRefDataLoader(
+                    spark=self._spark,
+                    reference_data_config=reference_data_config,
+                    dataset_config_uri=fh.get_parent(self._rules_path),  # type: ignore
+                )
+
+            return self._step_implementations, self._ref_data
 
     # pylint: disable=arguments-differ
     def write_file_to_parquet(  # type: ignore

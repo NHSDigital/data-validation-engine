@@ -210,3 +210,7 @@ class DuckDBDataContract(BaseDataContract[DuckDBPyRelation]):
                     self.logger.info("+ Converted to parquet")
 
         return entities, feedback_errors_uri, successful
+
+    def cleanup(self):
+        """Method to define any clean up actions which should be run following data contract run"""
+        self._connection.close()

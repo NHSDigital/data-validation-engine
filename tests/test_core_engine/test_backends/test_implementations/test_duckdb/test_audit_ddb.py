@@ -21,7 +21,7 @@ def ddb_audit_manager() -> Iterator[DDBAuditingManager]:
         db_file = Path(tmp, db + ".duckdb")
         conn = connect(database=db_file, read_only=False)
 
-        yield DDBAuditingManager(database_uri=db_file.as_uri(), connection=conn)
+        yield DDBAuditingManager(database_uri=db_file.as_uri(), connection=conn, run_in_background=False)
 
 
 @pytest.fixture(scope="function")
@@ -32,7 +32,7 @@ def ddb_audit_manager_threaded() -> Iterator[DDBAuditingManager]:
         conn = connect(database=db_file, read_only=False)
 
         with ThreadPoolExecutor(1) as pool:
-            yield DDBAuditingManager(database_uri=db_file.as_uri(), pool=pool, connection=conn)
+            yield DDBAuditingManager(database_uri=db_file.as_uri(), run_in_background=True, connection=conn)
 
 
 @pytest.fixture
@@ -177,7 +177,7 @@ def test_dve_audit_using_thread_pool(ddb_audit_manager_threaded: DDBAuditingMana
         )
 
         aud.add_new_submissions([_sub_info])
-        while not aud.queue.empty():
+        while not aud._queue.empty():
             time.sleep(0.2)
 
         at_entry = list(
@@ -191,7 +191,7 @@ def test_dve_audit_using_thread_pool(ddb_audit_manager_threaded: DDBAuditingMana
 
         assert len(at_entry) == 1
         aud.mark_transform([_sub_info.submission_id])
-        while not aud.queue.empty():
+        while not aud._queue.empty():
             time.sleep(0.2)
 
     file_trans = aud.get_all_file_transformation_submissions()

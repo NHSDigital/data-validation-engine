@@ -15,6 +15,7 @@ from uuid import uuid4
 from behave import given, then, when  # type: ignore
 from behave.model import Row, Table
 from behave.runner import Context  # type: ignore
+from dve.core_engine.backends.implementations.duckdb.duckdb_helpers import create_duckdb_connection
 from dve.core_engine.backends.implementations.duckdb.reference_data import DuckDBRefDataLoader
 from dve.core_engine.models import SubmissionInfo
 from dve.core_engine.type_hints import URI
@@ -51,10 +52,7 @@ def setup_spark_pipeline(
     
     return SparkDVEPipeline(
         processed_files_path=processing_path.as_posix(),
-        audit_tables=SparkAuditingManager(
-            database="dve",
-            spark=spark,
-        ),
+        database="dve",
         job_run_id=12345,
         rules_path=rules_path,
         submitted_files_path=processing_path.as_posix(),
@@ -63,7 +61,6 @@ def setup_spark_pipeline(
 
 
 def setup_duckdb_pipeline(
-    connection: duckdb.DuckDBPyConnection,
     dataset_id: str,
     processing_path: Path,
     schema_file_name: Optional[str] = None
@@ -76,13 +73,8 @@ def setup_duckdb_pipeline(
     db_file = Path(processing_path, "dve.duckdb")
     return DDBDVEPipeline(
         processed_files_path=processing_path.as_posix(),
-        audit_tables=DDBAuditingManager(
-            database_uri=db_file.as_posix(),
-            # pool=ThreadPoolExecutor(1),
-            connection=connection,
-        ),
+        database_uri=db_file.as_posix(),
         job_run_id=12345,
-        connection=connection,
         rules_path=rules_path,
         submitted_files_path=processing_path.as_posix()
     )
@@ -92,6 +84,7 @@ def setup_duckdb_pipeline(
 def run_file_transformation_step(context: Context):
     """Apply the file transformation stage"""
     pipeline = ctxt.get_pipeline(context)
+
     _success, failed = pipeline.file_transformation_step(
         pool=ThreadPoolExecutor(1), submissions_to_process=[ctxt.get_submission_info(context)]
     )
@@ -106,6 +99,7 @@ def apply_data_contract_with_error(context: Context):
     pipeline = ctxt.get_pipeline(context)
     sub_info = ctxt.get_submission_info(context)
     sub_status = pipeline._audit_tables.get_submission_status(sub_info.submission_id)
+
     pipeline.data_contract_step(
         pool=ThreadPoolExecutor(1), file_transform_results=[(sub_info, sub_status)]
     )
@@ -118,6 +112,7 @@ def apply_business_rules(context: Context):
     pipeline = ctxt.get_pipeline(context)
     sub_info = ctxt.get_submission_info(context)
     sub_status = pipeline._audit_tables.get_submission_status(sub_info.submission_id)
+
     success, failed, _ = pipeline.business_rule_step(
         pool=ThreadPoolExecutor(1), files=[(sub_info, sub_status)]
     )
@@ -134,13 +129,11 @@ def create_error_report(context: Context):
     try:
         failed_ft = ctxt.get_failed_file_transformation(context)
         sub_status = pipeline._audit_tables.get_submission_status(failed_ft.submission_id)
-        
         pipeline.error_report_step(
         pool=ThreadPoolExecutor(1),
         processed=[],
         failed_file_transformation=[(failed_ft, sub_status)]
-        
-    )
+        )
         
     except AttributeError:
         sub_info = ctxt.get_submission_info(context)
@@ -151,9 +144,6 @@ def create_error_report(context: Context):
         failed_file_transformation=[]
         
     )
-
-    
-
 
 @then("there are {expected_num_errors:d} {error_type} rejections from the {service} phase")
 @then("there is {expected_num_errors:d} {error_type} rejection from the {service} phase")
@@ -194,7 +184,7 @@ def add_pipeline_to_ctx(
     context: Context, implementation: str, schema_file_name: Optional[str] = None
 ):
     pipeline_map: Dict[str, Callable] = {
-        "duckdb": partial(setup_duckdb_pipeline, connection=context.connection),
+        "duckdb": setup_duckdb_pipeline,
         "spark": partial(setup_spark_pipeline, spark=context.spark_session),
     }
     if not implementation in pipeline_map:
@@ -315,7 +305,9 @@ def create_refdata_tables(context: Context, database: str):
              .write.saveAsTable(f"{database}.{tbl}"))
             
     if isinstance(pipeline, DDBDVEPipeline):
-        ref_db_file = Path(ctxt.get_processing_location(context), f"{database}.duckdb").as_posix()
-        pipeline._connection.sql(f"ATTACH '{ref_db_file}' AS {database}")
+        ref_db_file = Path(ctxt.get_processing_location(context), f"{database.strip('\"')}.duckdb").as_uri()
+        connection = create_duckdb_connection(database_uri=ref_db_file)
         for tbl, source in refdata_tables.items():
-            pipeline._connection.read_parquet(source).to_table(f"{database}.{tbl}")
+            connection.read_parquet(source).to_table(f"{tbl}")
+        connection.close()
+        pipeline._connection.sql(f"ATTACH '{ref_db_file}' AS {database.strip('\"')} (READ_ONLY)")
