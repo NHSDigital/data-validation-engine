@@ -60,6 +60,7 @@ class DuckDBRefDataLoader(BaseRefDataLoader[DuckDBPyRelation]):
         df = pl.DataFrame( # pylint: disable=W0612
             data=submission_info,
             schema={fld: schema_lookup.get(fld, pl.Utf8) for fld in submission_info.keys()},
+            strict=False
         )
         rel = self.connection.sql("select * from df")
         self.entity_cache["dve_submission_info"] = rel
